@@ -98,6 +98,8 @@ struct DeviceInner {
     bf16_feature: bool,
     supports_coopmat: bool,
     supports_dp4a: bool,
+    coopmat_fp8: bool,
+    coopmat_per_element: bool,
     coopmat_bf16: bool,
     coopmat_conversions: bool,
     coopmat_tensor_addressing: bool,
@@ -239,6 +241,8 @@ impl VulkanDevice {
                 bf16_feature: caps.bf16_feature,
                 supports_coopmat: caps.coopmat,
                 supports_dp4a: caps.dp4a,
+                coopmat_fp8: caps.coopmat_fp8,
+                coopmat_per_element: caps.coopmat_per_element,
                 coopmat_bf16: caps.coopmat_bf16,
                 coopmat_conversions: caps.coopmat_conversions,
                 coopmat_tensor_addressing: caps.coopmat_tensor_addressing,
@@ -310,6 +314,18 @@ impl VulkanDevice {
 
     pub fn coopmat_conversions(&self) -> bool {
         self.inner.coopmat_conversions
+    }
+
+    /// FP8 (E4M3) cooperative-matrix support with per-element ops for
+    /// epilogue scaling.
+    pub fn coopmat_fp8(&self) -> bool {
+        self.inner.coopmat_fp8 && self.inner.coopmat_per_element
+    }
+
+    /// Number of 16-column tiles a 64-thread coopmat workgroup computes:
+    /// one per subgroup (2 on wave32, 1 on wave64).
+    pub fn coopmat_tiles_per_workgroup(&self) -> usize {
+        (64 / self.inner.subgroup_size as usize).max(1)
     }
 
     pub fn coopmat_tensor_addressing(&self) -> bool {
@@ -1044,10 +1060,12 @@ impl VulkanDevice {
                 ) => (a.clone(), b.clone(), o.clone()),
                 _ => return false,
             };
+            let tile_cols = self.coopmat_tiles_per_workgroup();
             if self
                 .execute(move |cbb| {
                     candle_vulkan_kernels::call_gemm_slang::<f16>(
                         cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                        tile_cols,
                     )
                     .map_err(|e| e.to_string())
                 })
@@ -1087,10 +1105,12 @@ impl VulkanDevice {
                 ) => (a.clone(), b.clone(), o.clone()),
                 _ => return false,
             };
+            let tile_cols = self.coopmat_tiles_per_workgroup();
             if self
                 .execute(move |cbb| {
                     candle_vulkan_kernels::call_gemm_coopmat_f32_out::<f16>(
                         cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                        tile_cols,
                     )
                     .map_err(|e| e.to_string())
                 })
@@ -1152,10 +1172,12 @@ impl VulkanDevice {
                 ) => (a.clone(), b.clone(), o.clone()),
                 _ => return false,
             };
+            let tile_cols = self.coopmat_tiles_per_workgroup();
             if self
                 .execute(move |cbb| {
                     candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
                         cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                        tile_cols,
                     )
                     .map_err(|e| e.to_string())
                 })
@@ -1195,10 +1217,12 @@ impl VulkanDevice {
                 ) => (a.clone(), b.clone(), o.clone()),
                 _ => return false,
             };
+            let tile_cols = self.coopmat_tiles_per_workgroup();
             if self
                 .execute(move |cbb| {
                     candle_vulkan_kernels::call_gemm_coopmat_f32_out::<half::bf16>(
                         cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                        tile_cols,
                     )
                     .map_err(|e| e.to_string())
                 })

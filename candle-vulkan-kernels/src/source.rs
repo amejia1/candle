@@ -14,6 +14,16 @@ const GEMM_COOPMAT_F16_CONV_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/gemm_coopmat_f16_conv.spv"));
 const GEMM_COOPMAT_BF16_CONV_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/gemm_coopmat_bf16_conv.spv"));
+const GEMM_Q4_0_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q4_0_coopmat.spv"));
+const GEMM_Q8_0_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q8_0_coopmat.spv"));
+const GEMM_Q4_1_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q4_1_coopmat.spv"));
+const GEMM_Q5_0_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q5_0_coopmat.spv"));
+const GEMM_FP8_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_fp8_coopmat.spv"));
 const AFFINE_COOPMAT_F16_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/affine_coopmat_f16.spv"));
 const AFFINE_COOPMAT_BF16_SPV: &[u8] =
@@ -484,6 +494,11 @@ pub enum Source {
     GemmCoopMatBf16,
     GemmCoopMatF16Conv,
     GemmCoopMatBf16Conv,
+    GemmQ4_0CoopMat,
+    GemmQ4_1CoopMat,
+    GemmQ5_0CoopMat,
+    GemmQ8_0CoopMat,
+    GemmFp8CoopMat,
     AffineCoopMatF16,
     AffineCoopMatBf16,
     AffineCoopMatBf16Conv,
@@ -1243,9 +1258,15 @@ impl Source {
             | KernelName::GemmCoopMatBf16
             | KernelName::GemmCoopMatF16Conv
             | KernelName::GemmCoopMatBf16Conv
+            | KernelName::GemmQ4_0CoopMat
+            | KernelName::GemmQ4_1CoopMat
+            | KernelName::GemmQ5_0CoopMat
+            | KernelName::GemmQ8_0CoopMat
             | KernelName::AffineCoopMatF16
             | KernelName::AffineCoopMatBf16
             | KernelName::AffineCoopMatBf16Conv => 56,
+            // FP8 GEMM: m, n, k, rhs_transposed (u32 each) + two f32 scales.
+            KernelName::GemmFp8CoopMat => 24,
             // fused quant GEMM: three `uint64_t` fields.
             KernelName::FusedQ40GemmF32
             | KernelName::FusedQ4kGemmF32
@@ -1286,6 +1307,11 @@ impl Source {
             Self::GemmCoopMatBf16 => GEMM_COOPMAT_BF16_SPV,
             Self::GemmCoopMatF16Conv => GEMM_COOPMAT_F16_CONV_SPV,
             Self::GemmCoopMatBf16Conv => GEMM_COOPMAT_BF16_CONV_SPV,
+            Self::GemmQ4_0CoopMat => GEMM_Q4_0_COOPMAT_SPV,
+            Self::GemmQ4_1CoopMat => GEMM_Q4_1_COOPMAT_SPV,
+            Self::GemmQ5_0CoopMat => GEMM_Q5_0_COOPMAT_SPV,
+            Self::GemmQ8_0CoopMat => GEMM_Q8_0_COOPMAT_SPV,
+            Self::GemmFp8CoopMat => GEMM_FP8_COOPMAT_SPV,
             Self::AffineCoopMatF16 => AFFINE_COOPMAT_F16_SPV,
             Self::AffineCoopMatBf16 => AFFINE_COOPMAT_BF16_SPV,
             Self::AffineCoopMatBf16Conv => AFFINE_COOPMAT_BF16_CONV_SPV,
@@ -1623,6 +1649,11 @@ impl AsRef<str> for Source {
             Self::GemmCoopMatBf16 => "gemm_coopmat_bf16",
             Self::GemmCoopMatF16Conv => "gemm_coopmat_f16_conv",
             Self::GemmCoopMatBf16Conv => "gemm_coopmat_bf16_conv",
+            Self::GemmQ4_0CoopMat => "gemm_q4_0_coopmat",
+            Self::GemmQ4_1CoopMat => "gemm_q4_1_coopmat",
+            Self::GemmQ5_0CoopMat => "gemm_q5_0_coopmat",
+            Self::GemmQ8_0CoopMat => "gemm_q8_0_coopmat",
+            Self::GemmFp8CoopMat => "gemm_fp8_coopmat",
             Self::AffineCoopMatF16 => "affine_coopmat_f16",
             Self::AffineCoopMatBf16 => "affine_coopmat_bf16",
             Self::AffineCoopMatBf16Conv => "affine_coopmat_bf16_conv",

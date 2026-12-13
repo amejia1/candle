@@ -71,6 +71,8 @@ pub use fused_moe_gemm_slang::call_fused_moe_gemm_slang;
 pub use fused_quant_gemm_slang::call_fused_quant_gemm_slang;
 pub use gather_idx_slang::call_gather_idx_slang;
 pub use gemm::call_gemm_coopmat_f32_out;
+pub use gemm::call_gemm_fp8_coopmat;
+pub use gemm::call_gemm_quant_coopmat;
 pub use gemm::call_gemm_slang;
 pub use index_add_slang::call_index_add_slang;
 pub use kv_row_copy_slang::call_kv_row_copy_slang;

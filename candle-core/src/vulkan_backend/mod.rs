@@ -10546,10 +10546,10 @@ impl BackendStorage for VulkanStorage {
     ) -> Result<Self> {
         if !matches!(
             self.dtype,
-            DType::F32 | DType::F16 | DType::F64 | DType::BF16
+            DType::F32 | DType::F16 | DType::F64 | DType::BF16 | DType::F8E4M3
         ) || !matches!(
             rhs.dtype,
-            DType::F32 | DType::F16 | DType::F64 | DType::BF16
+            DType::F32 | DType::F16 | DType::F64 | DType::BF16 | DType::F8E4M3
         ) {
             return Err(Error::Vulkan(
                 "matmul: unsupported or mismatched dtype on the Vulkan backend"
@@ -10631,9 +10631,85 @@ impl BackendStorage for VulkanStorage {
             rhs_l.start_offset()
         };
         let rhs_len = bsz * n * k;
-        let out = VulkanStorage::new(&self.device, bsz * m * n, self.dtype)?;
+        // FP8 matmul accumulates in f32 and returns an f32 tensor; the
+        // other dtypes keep their input dtype.
+        let out_dtype = if self.dtype == DType::F8E4M3 {
+            DType::F32
+        } else {
+            self.dtype
+        };
+        let out = VulkanStorage::new(&self.device, bsz * m * n, out_dtype)?;
         let kernels = self.device.kernels();
         match self.dtype {
+            DType::F8E4M3 => {
+                let input: BufferView<u8> = match &self.buffer {
+                    VulkanStorageBuffer::F8E4M3(b) => b
+                        .as_u8()
+                        .slice(lhs_start as u64..(lhs_start + lhs_len) as u64),
+                    _ => {
+                        return Err(Error::Vulkan(
+                            "unexpected state on the Vulkan backend".to_string().into(),
+                        ))
+                    }
+                };
+                let rhs_buf: BufferView<u8> = match &rhs_ref.buffer {
+                    VulkanStorageBuffer::F8E4M3(b) => b
+                        .as_u8()
+                        .slice(rhs_start as u64..(rhs_start + rhs_len) as u64),
+                    _ => {
+                        return Err(Error::Vulkan(
+                            "unexpected state on the Vulkan backend".to_string().into(),
+                        ))
+                    }
+                };
+                let out_buf: BufferView<f32> = match &out.buffer {
+                    VulkanStorageBuffer::F32(b) => b.clone(),
+                    _ => {
+                        return Err(Error::Vulkan(
+                            "unexpected state on the Vulkan backend".to_string().into(),
+                        ))
+                    }
+                };
+                let use_fp8 = self.device.coopmat_fp8()
+                    && bsz == 1
+                    && m.is_multiple_of(16)
+                    && n.is_multiple_of(16)
+                    && k.is_multiple_of(32);
+                if use_fp8 {
+                    let params = candle_vulkan_kernels::Fp8GemmParams {
+                        m: m as u32,
+                        n: n as u32,
+                        k: k as u32,
+                        rhs_transposed: rhs_transposed as u32,
+                        scale_a: 1.0,
+                        scale_b: 1.0,
+                    };
+                    let tile_cols = self.device.coopmat_tiles_per_workgroup();
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_gemm_fp8_coopmat(
+                            cbb,
+                            &kernels,
+                            candle_vulkan_kernels::Source::GemmFp8CoopMat,
+                            candle_vulkan_kernels::KernelName::GemmFp8CoopMat,
+                            &input,
+                            &rhs_buf,
+                            &out_buf,
+                            &params,
+                            m,
+                            n,
+                            tile_cols,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                    return Ok(out);
+                }
+                // Unaligned shapes: widen to f32 and use the f32 GEMM.
+                let lhs_f32 = self.to_dtype(lhs_l, DType::F32)?;
+                let rhs_f32 = rhs_ref.to_dtype(rhs_l, DType::F32)?;
+                let lhs_f32_l = crate::Layout::contiguous_with_offset(lhs_l.shape(), 0);
+                let rhs_f32_l = crate::Layout::contiguous_with_offset(rhs_l.shape(), 0);
+                return lhs_f32.matmul(&rhs_f32, bmnk, &lhs_f32_l, &rhs_f32_l);
+            }
             DType::F32 => {
                 let input: BufferView<f32> = match &self.buffer {
                     VulkanStorageBuffer::F32(b) => b
@@ -10674,7 +10750,8 @@ impl BackendStorage for VulkanStorage {
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
                 self.device.execute(move |cbb| {
                     candle_vulkan_kernels::call_gemm_slang::<f32>(
-                        cbb, &kernels, source, name, &input, &rhs_buf, &out_buf, &params, bsz, m, n,
+                        cbb, &kernels, source, name, &input, &rhs_buf, &out_buf, &params, bsz, m,
+                        n, 1,
                     )
                     .map_err(|e| e.to_string())
                 })?;
@@ -10730,6 +10807,7 @@ impl BackendStorage for VulkanStorage {
                     if self.device.coopmat_conversions() {
                         // Convert the f32 accumulator to f16 in registers
                         // and store the f16 tile directly.
+                        let tile_cols = self.device.coopmat_tiles_per_workgroup();
                         self.device.execute(move |cbb| {
                             candle_vulkan_kernels::call_gemm_slang::<half::f16>(
                                 cbb,
@@ -10743,6 +10821,7 @@ impl BackendStorage for VulkanStorage {
                                 bsz,
                                 m,
                                 n,
+                                tile_cols,
                             )
                             .map_err(|e| e.to_string())
                         })?;
@@ -10754,6 +10833,7 @@ impl BackendStorage for VulkanStorage {
                         let (gemm_out, input, rhs_buf) =
                             (out_f32.clone(), input.clone(), rhs_buf.clone());
                         let kernels2 = self.device.kernels();
+                        let tile_cols = self.device.coopmat_tiles_per_workgroup();
                         self.device.execute(move |cbb| {
                             candle_vulkan_kernels::call_gemm_coopmat_f32_out::<half::f16>(
                                 cbb,
@@ -10767,6 +10847,7 @@ impl BackendStorage for VulkanStorage {
                                 bsz,
                                 m,
                                 n,
+                                tile_cols,
                             )
                             .map_err(|e| e.to_string())
                         })?;
@@ -10792,6 +10873,7 @@ impl BackendStorage for VulkanStorage {
                             bsz,
                             m,
                             n,
+                            1,
                         )
                         .map_err(|e| e.to_string())
                     })?;
@@ -10840,6 +10922,7 @@ impl BackendStorage for VulkanStorage {
                         bsz,
                         m,
                         n,
+                        1,
                     )
                     .map_err(|e| e.to_string())
                 })?;
@@ -10896,10 +10979,11 @@ impl BackendStorage for VulkanStorage {
                             candle_vulkan_kernels::KernelName::GemmCoopMatBf16,
                         )
                     };
+                    let tile_cols = self.device.coopmat_tiles_per_workgroup();
                     self.device.execute(move |cbb| {
                         candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
                             cbb, &kernels, source, name, &input, &rhs_buf, &out_buf, &params, bsz,
-                            m, n,
+                            m, n, tile_cols,
                         )
                         .map_err(|e| e.to_string())
                     })?;

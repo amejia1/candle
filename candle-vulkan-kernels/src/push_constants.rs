@@ -467,6 +467,25 @@ pub struct GemmParams {
     pub sn: u64,
 }
 
+/// FP8 GEMM shader:
+/// `Params { uint m; uint n; uint k; uint rhs_transposed; float scale_a; float scale_b; }`.
+#[repr(C)]
+#[derive(Clone, Copy, AnyBitPattern)]
+pub struct Fp8GemmParams {
+    /// Output rows.
+    pub m: u32,
+    /// Output columns.
+    pub n: u32,
+    /// Reduction extent.
+    pub k: u32,
+    /// 1 when the rhs is stored as `[n,k]` (transposed).
+    pub rhs_transposed: u32,
+    /// Scale applied to the lhs tensor.
+    pub scale_a: f32,
+    /// Scale applied to the rhs tensor.
+    pub scale_b: f32,
+}
+
 /// fused quant GEMM shaders: `Params { uint64_t m; uint64_t n; uint64_t k; }`.
 #[repr(C)]
 #[derive(Clone, Copy, AnyBitPattern)]

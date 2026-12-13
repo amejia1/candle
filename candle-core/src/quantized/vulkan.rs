@@ -396,7 +396,38 @@ impl QVulkanStorage {
             && m_total == 1
             && k.is_multiple_of(32)
             && self.device.supports_dp4a();
-        let out = if dp4a_q8_0 {
+        let quant_coopmat = match self.dtype {
+            GgmlDType::Q4_0 | GgmlDType::Q8_0 => true,
+            // Q4_1's min term and Q5_0's high-bit decode lose to the
+            // fused kernel on large matrices.
+            GgmlDType::Q4_1 | GgmlDType::Q5_0 => m_total * n * k <= 1_500_000_000,
+            _ => false,
+        } && m_total > 1
+            && m_total.is_multiple_of(16)
+            && n.is_multiple_of(16)
+            && k.is_multiple_of(32)
+            && self.device.coopmat_block_loads()
+            && self.device.coopmat_conversions()
+            // The block-load path decodes weights to f16 and converts the
+            // activations to f16; keep the f32/bf16 fused paths for their
+            // higher-precision inputs.
+            && orig == DType::F16;
+        let out = if quant_coopmat {
+            let (lhs_f16, lhs_f16_offset) = if orig == DType::F16 {
+                (storage.clone(), layout.start_offset())
+            } else {
+                let lhs_l = Layout::new((m_total, k).into(), vec![k, 1], lhs_offset);
+                (lhs.to_dtype(&lhs_l, DType::F16)?, 0)
+            };
+            let (source, name) = match self.dtype {
+                GgmlDType::Q4_0 => (Source::GemmQ4_0CoopMat, KernelName::GemmQ4_0CoopMat),
+                GgmlDType::Q4_1 => (Source::GemmQ4_1CoopMat, KernelName::GemmQ4_1CoopMat),
+                GgmlDType::Q5_0 => (Source::GemmQ5_0CoopMat, KernelName::GemmQ5_0CoopMat),
+                GgmlDType::Q8_0 => (Source::GemmQ8_0CoopMat, KernelName::GemmQ8_0CoopMat),
+                _ => unreachable!("quant coopmat dtype checked above"),
+            };
+            self.fused_quant_coopmat_gemm(&lhs_f16, lhs_f16_offset, m_total, n, k, source, name)?
+        } else if dp4a_q8_0 {
             self.fused_q8_0_gemm_dp4a(&lhs, lhs_offset, n, k)?
         } else {
             match fused {
@@ -482,6 +513,53 @@ impl QVulkanStorage {
         if isolated {
             self.device.synchronize()?;
         }
+        Ok(out)
+    }
+
+    /// Quantized prefill GEMM using VK_NV_cooperative_matrix2 block loads:
+    /// the raw Q4_0/Q4_1/Q5_0/Q8_0 blocks are decoded in-register by the
+    /// cooperative-matrix load, so the weights are never materialized as
+    /// f16/f32.
+    #[allow(clippy::too_many_arguments)]
+    fn fused_quant_coopmat_gemm(
+        &self,
+        lhs: &VulkanStorage,
+        lhs_offset: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        source: Source,
+        name: KernelName,
+    ) -> Result<VulkanStorage> {
+        let lhs_buf = match lhs.buffer() {
+            crate::vulkan_backend::VulkanStorageBuffer::F16(b) => b
+                .clone()
+                .slice(lhs_offset as u64..(lhs_offset + m * k) as u64),
+            _ => crate::bail!("quant coopmat gemm: lhs must be f16"),
+        };
+        let out = VulkanStorage::new(&self.device, m * n, DType::F16)?;
+        let dst = match out.buffer() {
+            crate::vulkan_backend::VulkanStorageBuffer::F16(b) => b.clone(),
+            _ => crate::bail!("quant coopmat gemm: out was created as F16"),
+        };
+        let src = self.src_bytes();
+        let params = candle_vulkan_kernels::push_constants::GemmParams {
+            batch: 1,
+            m: m as u64,
+            n: n as u64,
+            k: k as u64,
+            rhs_transposed: 0,
+            sk: k as u64,
+            sn: n as u64,
+        };
+        let kernels = self.device.kernels();
+        let tile_cols = self.device.coopmat_tiles_per_workgroup();
+        self.device.execute(move |cbb| {
+            candle_vulkan_kernels::call_gemm_quant_coopmat(
+                cbb, &kernels, source, name, &lhs_buf, &src, &dst, &params, 1, m, n, tile_cols,
+            )
+            .map_err(|e| e.to_string())
+        })?;
         Ok(out)
     }
 

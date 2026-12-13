@@ -56,18 +56,25 @@ void main_gemm(
     uint3 groupID : SV_GroupID,
     uint localId : SV_GroupThreadID)
 {
-    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
-    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
-    // operations; the second subgroup would otherwise duplicate the tile.
-    if (localId >= WaveGetLaneCount())
+    // The 64-thread workgroup runs one subgroup per tile: one tile on
+    // wave64 (AMD), two on wave32 (NVIDIA). Each subgroup computes a
+    // different column tile, so no lane is idle and no tile is duplicated.
+    uint lanes = WaveGetLaneCount();
+    uint tiles_per_workgroup = 64u / lanes;
+    uint subgroup = localId / lanes;
+    if (subgroup >= tiles_per_workgroup)
     {
         return;
     }
     uint batch = groupID.z;
-    uint row = groupID.x * 16u;
-    uint col = groupID.y * 16u;
     uint m = (uint)g_Params.m;
     uint n = (uint)g_Params.n;
+    uint row = groupID.x * 16u;
+    uint col = (groupID.y * tiles_per_workgroup + subgroup) * 16u;
+    if (row >= m || col >= n)
+    {
+        return;
+    }
     uint k = (uint)g_Params.k;
     uint rt = (uint)g_Params.rhs_transposed;
     uint sk = (uint)g_Params.sk;
