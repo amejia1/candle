@@ -37,6 +37,21 @@ fn main() {
         let mut extra_flags: Vec<&str> = coopmat_flags(&name).to_vec();
         extra_flags.extend_from_slice(precise_fp_flags(&name));
         compile_slang(&path, &out_path, None, &[], &extra_flags);
+        if let Some(conv_name) = coopmat_convert_name(&name) {
+            let conv_out = Path::new(&out_dir).join(format!("{conv_name}.spv"));
+            let mut conv_flags: Vec<&str> = vec![
+                "-capability",
+                "spirv_1_6",
+                "-capability",
+                "spvCooperativeMatrixConversionsNV",
+                "-capability",
+                "spvCooperativeMatrixTensorAddressingNV",
+                "-capability",
+                "spvTensorAddressingNV",
+            ];
+            conv_flags.extend_from_slice(precise_fp_flags(&name));
+            compile_slang(&path, &conv_out, None, &["COOPMAT_CONVERT=1"], &conv_flags);
+        }
         println!("cargo:rerun-if-changed={}", path.display());
         // Native-variant pass: recompile the bf16/f8e4m3 kernels with
         // `-DBF16_NATIVE=1` and/or `-DFP8_NATIVE=1` so they use the
@@ -178,6 +193,25 @@ fn coopmat_flags(name: &str) -> &'static [&'static str] {
     } else {
         &[]
     }
+}
+
+/// Shaders that get a `_conv` variant compiled with
+/// `-DCOOPMAT_CONVERT=1` and the `spvCooperativeMatrixConversionsNV`
+/// capability. The variant converts the f32 accumulator to the output
+/// element type in registers, avoiding an f32 scratch buffer and a
+/// separate conversion dispatch. It is selected at runtime only on
+/// devices that support `VK_NV_cooperative_matrix2` conversions.
+const COOPMAT_CONVERT_SHADERS: &[(&str, &str)] = &[
+    ("gemm_coopmat_f16", "gemm_coopmat_f16_conv"),
+    ("gemm_coopmat_bf16", "gemm_coopmat_bf16_conv"),
+    ("affine_coopmat_bf16", "affine_coopmat_bf16_conv"),
+];
+
+fn coopmat_convert_name(name: &str) -> Option<&'static str> {
+    COOPMAT_CONVERT_SHADERS
+        .iter()
+        .find(|(src, _)| *src == name)
+        .map(|(_, dst)| *dst)
 }
 
 /// slangc optimization flag for this build, or `None` for the slangc

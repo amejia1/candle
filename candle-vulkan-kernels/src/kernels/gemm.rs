@@ -27,7 +27,13 @@ pub fn call_gemm_slang<T>(
     // RADV workaround: prime the output buffer so a readback recorded
     // after this dispatch in the same command buffer sees the GEMM's
     // store (see `Kernels::prime_coopmat_output`).
-    if matches!(source, Source::GemmCoopMatF16 | Source::GemmCoopMatBf16) {
+    if matches!(
+        source,
+        Source::GemmCoopMatF16
+            | Source::GemmCoopMatBf16
+            | Source::GemmCoopMatF16Conv
+            | Source::GemmCoopMatBf16Conv
+    ) {
         kernels.prime_coopmat_output(cbb, output)?;
     }
     let entry = kernels.load_entry(source, name)?;

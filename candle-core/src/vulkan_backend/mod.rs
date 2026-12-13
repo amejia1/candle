@@ -10716,42 +10716,68 @@ impl BackendStorage for VulkanStorage {
                 // and the lhs rows must not run past the end of the lhs
                 // allocation (cooperativeMatrixRobustBufferAccess is not
                 // exposed by RADV). Otherwise the classic tiled kernel.
+                // Below ~2 GFLOP the cooperative-matrix dispatch overhead
+                // outweighs its throughput advantage, so keep the classic
+                // tiled kernel for small matmuls.
                 let use_coopmat = self.device.coopmat_gemm_available(DType::F16)
                     && m % 16 == 0
                     && k % 16 == 0
-                    && n % 16 == 0;
+                    && n % 16 == 0
+                    && m >= 128
+                    && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 1_000_000_000;
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
                 if use_coopmat {
-                    // Cooperative matrix with an f32 accumulator: accumulate
-                    // in f32 (no per-slab f16 rounding) into an f32 scratch,
-                    // then narrow back to the f16 output tensor.
-                    let out_f32 = self.device.new_f32_buffer(bsz * m * n)?;
-                    let (gemm_out, input, rhs_buf) =
-                        (out_f32.clone(), input.clone(), rhs_buf.clone());
-                    let kernels2 = self.device.kernels();
-                    self.device.execute(move |cbb| {
-                        candle_vulkan_kernels::call_gemm_coopmat_f32_out::<half::f16>(
-                            cbb,
-                            &kernels2,
-                            candle_vulkan_kernels::Source::GemmCoopMatF16,
-                            candle_vulkan_kernels::KernelName::GemmCoopMatF16,
-                            &input,
-                            &rhs_buf,
-                            &gemm_out,
-                            &params,
-                            bsz,
-                            m,
-                            n,
-                        )
-                        .map_err(|e| e.to_string())
-                    })?;
-                    self.dispatch_to_dtype::<f32, half::f16>(
-                        &out_f32,
-                        &out_buf,
-                        candle_vulkan_kernels::Source::ToDtypeF32F16,
-                        candle_vulkan_kernels::KernelName::ToDtypeF32F16,
-                        bsz * m * n,
-                    )?;
+                    if self.device.coopmat_conversions() {
+                        // Convert the f32 accumulator to f16 in registers
+                        // and store the f16 tile directly.
+                        self.device.execute(move |cbb| {
+                            candle_vulkan_kernels::call_gemm_slang::<half::f16>(
+                                cbb,
+                                &kernels,
+                                candle_vulkan_kernels::Source::GemmCoopMatF16Conv,
+                                candle_vulkan_kernels::KernelName::GemmCoopMatF16Conv,
+                                &input,
+                                &rhs_buf,
+                                &out_buf,
+                                &params,
+                                bsz,
+                                m,
+                                n,
+                            )
+                            .map_err(|e| e.to_string())
+                        })?;
+                    } else {
+                        // Cooperative matrix with an f32 accumulator: accumulate
+                        // in f32 (no per-slab f16 rounding) into an f32 scratch,
+                        // then narrow back to the f16 output tensor.
+                        let out_f32 = self.device.new_f32_buffer(bsz * m * n)?;
+                        let (gemm_out, input, rhs_buf) =
+                            (out_f32.clone(), input.clone(), rhs_buf.clone());
+                        let kernels2 = self.device.kernels();
+                        self.device.execute(move |cbb| {
+                            candle_vulkan_kernels::call_gemm_coopmat_f32_out::<half::f16>(
+                                cbb,
+                                &kernels2,
+                                candle_vulkan_kernels::Source::GemmCoopMatF16,
+                                candle_vulkan_kernels::KernelName::GemmCoopMatF16,
+                                &input,
+                                &rhs_buf,
+                                &gemm_out,
+                                &params,
+                                bsz,
+                                m,
+                                n,
+                            )
+                            .map_err(|e| e.to_string())
+                        })?;
+                        self.dispatch_to_dtype::<f32, half::f16>(
+                            &out_f32,
+                            &out_buf,
+                            candle_vulkan_kernels::Source::ToDtypeF32F16,
+                            candle_vulkan_kernels::KernelName::ToDtypeF32F16,
+                            bsz * m * n,
+                        )?;
+                    }
                 } else {
                     self.device.execute(move |cbb| {
                         candle_vulkan_kernels::call_gemm_slang::<half::f16>(
@@ -10847,27 +10873,33 @@ impl BackendStorage for VulkanStorage {
                         ))
                     }
                 };
+                // BF16 with a short K reduction is faster through the f32
+                // fallback (the f32 GEMM is efficient for these shapes), and
+                // tiny matmuls do not amortize the coopmat dispatch overhead.
                 let use_coopmat = self.device.coopmat_gemm_available(DType::BF16)
                     && m % 16 == 0
                     && k % 16 == 0
-                    && n % 16 == 0;
+                    && n % 16 == 0
+                    && m >= 128
+                    && k >= 64
+                    && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 1_000_000_000;
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
                 if use_coopmat {
-                    // Native BFloat16 cooperative-matrix GEMM (the f16
-                    // accumulator is converted back to bf16 in-shader).
-                    self.device.execute(move |cbb| {
-                        candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
-                            cbb,
-                            &kernels,
+                    let (source, name) = if self.device.coopmat_conversions() {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatBf16Conv,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatBf16Conv,
+                        )
+                    } else {
+                        (
                             candle_vulkan_kernels::Source::GemmCoopMatBf16,
                             candle_vulkan_kernels::KernelName::GemmCoopMatBf16,
-                            &input,
-                            &rhs_buf,
-                            &out_buf,
-                            &params,
-                            bsz,
-                            m,
-                            n,
+                        )
+                    };
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
+                            cbb, &kernels, source, name, &input, &rhs_buf, &out_buf, &params, bsz,
+                            m, n,
                         )
                         .map_err(|e| e.to_string())
                     })?;
@@ -12609,20 +12641,21 @@ impl VulkanStorage {
                     }
                 };
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
-                self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_affine_coopmat_slang::<half::bf16>(
-                        cbb,
-                        &kernels,
+                let (source, name) = if self.device.coopmat_conversions() {
+                    (
+                        candle_vulkan_kernels::Source::AffineCoopMatBf16Conv,
+                        candle_vulkan_kernels::KernelName::AffineCoopMatBf16Conv,
+                    )
+                } else {
+                    (
                         candle_vulkan_kernels::Source::AffineCoopMatBf16,
                         candle_vulkan_kernels::KernelName::AffineCoopMatBf16,
-                        &input,
-                        &rhs_buf,
-                        &bias_buf,
-                        &out_buf,
-                        &params,
-                        bsz,
-                        m,
-                        n,
+                    )
+                };
+                self.device.execute(move |cbb| {
+                    candle_vulkan_kernels::call_affine_coopmat_slang::<half::bf16>(
+                        cbb, &kernels, source, name, &input, &rhs_buf, &bias_buf, &out_buf,
+                        &params, bsz, m, n,
                     )
                     .map_err(|e| e.to_string())
                 })?;

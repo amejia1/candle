@@ -34,16 +34,35 @@ typealias MatB_t =
 typealias MatC_t =
     linalg.CoopMat<float, MemoryScope.Subgroup, 16, 16,
                    linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#ifdef COOPMAT_CONVERT
+typealias MatOut_t =
+    linalg.CoopMat<half, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#endif
 
 StructuredBuffer<half> g_Lhs;
 StructuredBuffer<half> g_Rhs;
+#ifdef COOPMAT_CONVERT
+RWStructuredBuffer<half> g_Out;
+#else
 RWStructuredBuffer<float> g_Out;
+#endif
 layout(push_constant) Params g_Params;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID)
+void main_gemm(
+    uint3 dispatchThreadID : SV_DispatchThreadID,
+    uint3 groupID : SV_GroupID,
+    uint localId : SV_GroupThreadID)
 {
+    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
+    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
+    // operations; the second subgroup would otherwise duplicate the tile.
+    if (localId >= WaveGetLaneCount())
+    {
+        return;
+    }
     uint batch = groupID.z;
     uint row = groupID.x * 16u;
     uint col = groupID.y * 16u;
@@ -54,10 +73,55 @@ void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_
     uint sk = (uint)g_Params.sk;
     uint sn = (uint)g_Params.sn;
 
+#ifdef COOPMAT_CONVERT
+    linalg.TensorLayout<2, linalg.CoopMatClampMode.Undefined> tl;
+    let tlA = tl.Dimension(m, k).Stride(k, 1);
+    let tlB = tl.Dimension(k, n).Stride(n, 1);
+    let tlBt = tl.Dimension(n, k).Stride(k, 1);
+    let tlC = tl.Dimension(m, n).Stride(n, 1);
+    linalg.TensorView<2, false, 1, 0> tvBt;
+#endif
+
     MatC_t matC;
     matC.fill(0.0f);
     for (uint k0 = 0u; k0 < k; k0 += 16u)
     {
+#ifdef COOPMAT_CONVERT
+        if (k >= 64u)
+        {
+            MatA_t matA = MatA_t.Load(g_Lhs, batch * m * k, tlA.Slice(row, 16, k0, 16));
+            MatB_t matB;
+            if (rt == 1u)
+            {
+                matB = MatB_t.Load(
+                    g_Rhs, batch * n * k, tlBt.Slice(col, 16, k0, 16), tvBt);
+            }
+            else
+            {
+                matB = MatB_t.Load(g_Rhs, batch * k * n, tlB.Slice(k0, 16, col, 16));
+            }
+            matC = linalg.coopMatMulAdd<float, false, half, half, float,
+                MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+        }
+        else
+        {
+            MatA_t matA = MatA_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
+                g_Lhs, batch * m * k + row * k + k0, sk);
+            MatB_t matB;
+            if (rt == 1u)
+            {
+                matB = MatB_t.Load<linalg.CoopMatMatrixLayout.ColumnMajor>(
+                    g_Rhs, batch * n * k + col * k + k0, sk);
+            }
+            else
+            {
+                matB = MatB_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
+                    g_Rhs, batch * k * n + k0 * n + col, sn);
+            }
+            matC = linalg.coopMatMulAdd<float, false, half, half, float,
+                MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+        }
+#else
         MatA_t matA = MatA_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
             g_Lhs, batch * m * k + row * k + k0, sk);
         MatB_t matB;
@@ -73,7 +137,23 @@ void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_
         }
         matC = linalg.coopMatMulAdd<float, false, half, half, float,
             MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+#endif
     }
+#ifdef COOPMAT_CONVERT
+    // Convert the f32 accumulator to f16 in registers (NVIDIA
+    // cooperative-matrix conversions) and store the f16 tile directly.
+    MatOut_t matOut = MatOut_t(matC);
+    if (k >= 64u)
+    {
+        matOut.Store(g_Out, batch * m * n, tlC.Slice(row, 16, col, 16));
+    }
+    else
+    {
+        matOut.Store<linalg.CoopMatMatrixLayout.RowMajor>(
+            g_Out, batch * m * n + row * n + col, sn);
+    }
+#else
     matC.Store<linalg.CoopMatMatrixLayout.RowMajor>(
         g_Out, batch * m * n + row * n + col, sn);
+#endif
 }

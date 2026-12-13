@@ -25,6 +25,12 @@ pub struct VulkanCapabilities {
     pub bf16_feature: bool,
     pub coopmat: bool,
     pub coopmat_bf16: bool,
+    pub coopmat_conversions: bool,
+    pub coopmat_tensor_addressing: bool,
+    pub coopmat_block_loads: bool,
+    pub coopmat_reductions: bool,
+    pub coopmat_per_element: bool,
+    pub coopmat_workgroup_scope: bool,
     pub dp4a: bool,
     pub atomic_f32: bool,
     pub atomic_f64: bool,
@@ -245,6 +251,16 @@ impl VulkanContext {
         let cm_robust = cm && coopmat.cooperative_matrix_robust_buffer_access != 0;
         let cm_bf16 = cm && bf16 && bfloat16.shader_b_float16_cooperative_matrix != 0;
         let cm_f8 = cm && fp8 && float8.shader_float8_cooperative_matrix != 0;
+        let cm2_ext = has_ext(vk::NV_COOPERATIVE_MATRIX2_NAME);
+        let cm2 = cm && cm2_ext;
+        let cm2_workgroup = cm2 && supported.coopmat2.cooperative_matrix_workgroup_scope != 0;
+        let cm2_reductions = cm2 && supported.coopmat2.cooperative_matrix_reductions != 0;
+        let cm2_conversions = cm2 && supported.coopmat2.cooperative_matrix_conversions != 0;
+        let cm2_per_element =
+            cm2 && supported.coopmat2.cooperative_matrix_per_element_operations != 0;
+        let cm2_tensor_addressing =
+            cm2 && supported.coopmat2.cooperative_matrix_tensor_addressing != 0;
+        let cm2_block_loads = cm2 && supported.coopmat2.cooperative_matrix_block_loads != 0;
         let dp4a_ext = has_ext(vk::KHR_SHADER_INTEGER_DOT_PRODUCT_NAME);
         let dp4a = dp4a_ext && int_dot.shader_integer_dot_product != 0;
         let atomic_f32 = atomic_float.shader_buffer_float32_atomic_add != 0;
@@ -278,6 +294,7 @@ impl VulkanContext {
         push_ext(vk::EXT_SHADER_FLOAT8_NAME, fp8_ext);
         push_ext(vk::KHR_SHADER_BFLOAT16_NAME, bf16_ext);
         push_ext(vk::KHR_COOPERATIVE_MATRIX_NAME, cm_ext);
+        push_ext(vk::NV_COOPERATIVE_MATRIX2_NAME, cm2);
         push_ext(vk::KHR_SHADER_INTEGER_DOT_PRODUCT_NAME, dp4a_ext);
         let extension_ptrs: Vec<*const i8> = enabled_extensions
             .iter()
@@ -303,6 +320,14 @@ impl VulkanContext {
         enabled.bfloat16.shader_b_float16_cooperative_matrix = cm_bf16 as u32;
         enabled.coopmat.cooperative_matrix = cm as u32;
         enabled.coopmat.cooperative_matrix_robust_buffer_access = cm_robust as u32;
+        enabled.coopmat2.cooperative_matrix_workgroup_scope = cm2_workgroup as u32;
+        enabled.coopmat2.cooperative_matrix_flexible_dimensions =
+            (cm2 && supported.coopmat2.cooperative_matrix_flexible_dimensions != 0) as u32;
+        enabled.coopmat2.cooperative_matrix_reductions = cm2_reductions as u32;
+        enabled.coopmat2.cooperative_matrix_conversions = cm2_conversions as u32;
+        enabled.coopmat2.cooperative_matrix_per_element_operations = cm2_per_element as u32;
+        enabled.coopmat2.cooperative_matrix_tensor_addressing = cm2_tensor_addressing as u32;
+        enabled.coopmat2.cooperative_matrix_block_loads = cm2_block_loads as u32;
         enabled.int_dot.shader_integer_dot_product = dp4a as u32;
         enabled.atomic_float.shader_buffer_float32_atomic_add = atomic_f32 as u32;
         enabled.atomic_float.shader_buffer_float64_atomic_add = atomic_f64 as u32;
@@ -356,6 +381,12 @@ impl VulkanContext {
             bf16_feature: bfloat16.shader_b_float16_type != 0,
             coopmat: cm,
             coopmat_bf16: cm_bf16,
+            coopmat_conversions: cm2_conversions,
+            coopmat_tensor_addressing: cm2_tensor_addressing,
+            coopmat_block_loads: cm2_block_loads,
+            coopmat_reductions: cm2_reductions,
+            coopmat_per_element: cm2_per_element,
+            coopmat_workgroup_scope: cm2_workgroup,
             dp4a,
             atomic_f32,
             atomic_f64,
@@ -415,6 +446,7 @@ struct FeatureChain {
     float8: vk::PhysicalDeviceShaderFloat8FeaturesEXT<'static>,
     bfloat16: vk::PhysicalDeviceShaderBfloat16FeaturesKHR<'static>,
     coopmat: vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'static>,
+    coopmat2: vk::PhysicalDeviceCooperativeMatrix2FeaturesNV<'static>,
     int_dot: vk::PhysicalDeviceShaderIntegerDotProductFeatures<'static>,
     atomic_float: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>,
     atomic_float2: vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT<'static>,
@@ -434,6 +466,7 @@ impl FeatureChain {
             .push(&mut self.float8)
             .push(&mut self.bfloat16)
             .push(&mut self.coopmat)
+            .push(&mut self.coopmat2)
             .push(&mut self.int_dot)
             .push(&mut self.atomic_float)
             .push(&mut self.atomic_float2)

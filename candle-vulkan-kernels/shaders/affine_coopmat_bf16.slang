@@ -37,9 +37,21 @@ typealias MatA_t =
 typealias MatB_t =
     linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
                    linalg.CoopMatMatrixUse.MatrixB>;
+#ifdef COOPMAT_CONVERT
+typealias MatC_t =
+    linalg.CoopMat<float, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+typealias MatBias_t =
+    linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+typealias MatOut_t =
+    linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#else
 typealias MatC_t =
     linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
                    linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#endif
 
 StructuredBuffer<BFloat16> g_Lhs;
 StructuredBuffer<BFloat16> g_Rhs;
@@ -49,8 +61,18 @@ layout(push_constant) Params g_Params;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void main_affine(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID)
+void main_affine(
+    uint3 dispatchThreadID : SV_DispatchThreadID,
+    uint3 groupID : SV_GroupID,
+    uint localId : SV_GroupThreadID)
 {
+    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
+    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
+    // operations; the second subgroup would otherwise duplicate the tile.
+    if (localId >= WaveGetLaneCount())
+    {
+        return;
+    }
     uint batch = groupID.z;
     uint row = groupID.x * 16u;
     uint col = groupID.y * 16u;
@@ -63,8 +85,14 @@ void main_affine(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : S
 
     // Zero row-stride load: bias[col..col+16] replicated across all
     // 16 rows of the tile.
+#ifdef COOPMAT_CONVERT
+    MatBias_t matBias = MatBias_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
+        g_Bias, col, 0);
+    MatC_t matC = MatC_t(matBias);
+#else
     MatC_t matC = MatC_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
         g_Bias, col, 0);
+#endif
     for (uint k0 = 0u; k0 < k; k0 += 16u)
     {
         MatA_t matA = MatA_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
@@ -80,9 +108,20 @@ void main_affine(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : S
             matB = MatB_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
                 g_Rhs, batch * k * n + k0 * n + col, sn);
         }
+#ifdef COOPMAT_CONVERT
+        matC = linalg.coopMatMulAdd<float, false, BFloat16, BFloat16, float,
+            MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+#else
         matC = linalg.coopMatMulAdd<BFloat16, false, BFloat16, BFloat16, BFloat16,
             MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+#endif
     }
+#ifdef COOPMAT_CONVERT
+    MatOut_t matOut = MatOut_t(matC);
+    matOut.Store<linalg.CoopMatMatrixLayout.RowMajor>(
+        g_Out, batch * m * n + row * n + col, sn);
+#else
     matC.Store<linalg.CoopMatMatrixLayout.RowMajor>(
         g_Out, batch * m * n + row * n + col, sn);
+#endif
 }

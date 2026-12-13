@@ -35,9 +35,18 @@ typealias MatA_t =
 typealias MatB_t =
     linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
                    linalg.CoopMatMatrixUse.MatrixB>;
+#ifdef COOPMAT_CONVERT
+typealias MatC_t =
+    linalg.CoopMat<float, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+typealias MatOut_t =
+    linalg.CoopMat<BFloat16, MemoryScope.Subgroup, 16, 16,
+                   linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#else
 typealias MatC_t =
     linalg.CoopMat<half, MemoryScope.Subgroup, 16, 16,
                    linalg.CoopMatMatrixUse.MatrixAccumulator>;
+#endif
 
 StructuredBuffer<BFloat16> g_Lhs;
 StructuredBuffer<BFloat16> g_Rhs;
@@ -49,6 +58,13 @@ layout(push_constant) Params g_Params;
 void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID,
                uint3 localID : SV_GroupThreadID)
 {
+    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
+    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
+    // operations; the second subgroup would otherwise duplicate the tile.
+    if (localID.x >= WaveGetLaneCount())
+    {
+        return;
+    }
     uint batch = groupID.z;
     uint row = groupID.x * 16u;
     uint col = groupID.y * 16u;
@@ -59,10 +75,59 @@ void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_
     uint sk = (uint)g_Params.sk;
     uint sn = (uint)g_Params.sn;
 
+#ifdef COOPMAT_CONVERT
+    linalg.TensorLayout<2, linalg.CoopMatClampMode.Undefined> tl;
+    let tlA = tl.Dimension(m, k).Stride(k, 1);
+    let tlB = tl.Dimension(k, n).Stride(n, 1);
+    let tlBt = tl.Dimension(n, k).Stride(k, 1);
+    let tlC = tl.Dimension(m, n).Stride(n, 1);
+    linalg.TensorView<2, false, 1, 0> tvBt;
+#endif
+
     MatC_t matC;
+#ifdef COOPMAT_CONVERT
+    matC.fill(0.0f);
+#else
     matC.fill(0.0h);
+#endif
     for (uint k0 = 0u; k0 < k; k0 += 16u)
     {
+#ifdef COOPMAT_CONVERT
+        if (k >= 64u)
+        {
+            MatA_t matA = MatA_t.Load(g_Lhs, batch * m * k, tlA.Slice(row, 16, k0, 16));
+            MatB_t matB;
+            if (rt == 1u)
+            {
+                matB = MatB_t.Load(
+                    g_Rhs, batch * n * k, tlBt.Slice(col, 16, k0, 16), tvBt);
+            }
+            else
+            {
+                matB = MatB_t.Load(g_Rhs, batch * k * n, tlB.Slice(k0, 16, col, 16));
+            }
+            matC = linalg.coopMatMulAdd<float, false, BFloat16, BFloat16, float,
+                MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+        }
+        else
+        {
+            MatA_t matA = MatA_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
+                g_Lhs, batch * m * k + row * k + k0, sk);
+            MatB_t matB;
+            if (rt == 1u)
+            {
+                matB = MatB_t.Load<linalg.CoopMatMatrixLayout.ColumnMajor>(
+                    g_Rhs, batch * n * k + col * k + k0, sk);
+            }
+            else
+            {
+                matB = MatB_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
+                    g_Rhs, batch * k * n + k0 * n + col, sn);
+            }
+            matC = linalg.coopMatMulAdd<float, false, BFloat16, BFloat16, float,
+                MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+        }
+#else
         MatA_t matA = MatA_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
             g_Lhs, batch * m * k + row * k + k0, sk);
         MatB_t matB;
@@ -78,7 +143,22 @@ void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_
         }
         matC = linalg.coopMatMulAdd<half, false, BFloat16, BFloat16, half,
             MemoryScope.Subgroup, 16, 16, 16>(matA, matB, matC);
+#endif
     }
+#ifdef COOPMAT_CONVERT
+    // NVIDIA's BF16 cooperative-matrix shapes only support an f32
+    // accumulator/result. Convert to bf16 in registers and store the tile.
+    MatOut_t matOut = MatOut_t(matC);
+    if (k >= 64u)
+    {
+        matOut.Store(g_Out, batch * m * n, tlC.Slice(row, 16, col, 16));
+    }
+    else
+    {
+        matOut.Store<linalg.CoopMatMatrixLayout.RowMajor>(
+            g_Out, batch * m * n + row * n + col, sn);
+    }
+#else
     // Convert the f16 accumulator tile to BFloat16 and store it; the
     // accumulator's Store requires an f16 buffer, so the conversion
     // happens here instead.
@@ -92,4 +172,5 @@ void main_gemm(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_
             g_Out[outBase + r * n + c] = BFloat16(matC[i]);
         }
     }
+#endif
 }

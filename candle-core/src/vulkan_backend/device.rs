@@ -99,6 +99,9 @@ struct DeviceInner {
     supports_coopmat: bool,
     supports_dp4a: bool,
     coopmat_bf16: bool,
+    coopmat_conversions: bool,
+    coopmat_tensor_addressing: bool,
+    coopmat_block_loads: bool,
     subgroup_size: u32,
     vulkan_memory_model: bool,
     coopmat_gemm_f16: std::sync::OnceLock<bool>,
@@ -237,6 +240,9 @@ impl VulkanDevice {
                 supports_coopmat: caps.coopmat,
                 supports_dp4a: caps.dp4a,
                 coopmat_bf16: caps.coopmat_bf16,
+                coopmat_conversions: caps.coopmat_conversions,
+                coopmat_tensor_addressing: caps.coopmat_tensor_addressing,
+                coopmat_block_loads: caps.coopmat_block_loads,
                 subgroup_size: caps.subgroup_size,
                 vulkan_memory_model: caps.vulkan_memory_model,
                 coopmat_gemm_f16: std::sync::OnceLock::new(),
@@ -294,9 +300,24 @@ impl VulkanDevice {
     }
 
     pub fn supports_coopmat_gemm(&self) -> bool {
+        // The coopmat shaders use a 64-thread workgroup and guard the
+        // cooperative-matrix section with `WaveGetLaneCount()`, so they run
+        // one subgroup on both wave64 (AMD) and wave32 (NVIDIA) devices.
         self.inner.supports_coopmat
             && self.inner.vulkan_memory_model
-            && self.inner.subgroup_size == 64
+            && self.inner.subgroup_size >= 32
+    }
+
+    pub fn coopmat_conversions(&self) -> bool {
+        self.inner.coopmat_conversions
+    }
+
+    pub fn coopmat_tensor_addressing(&self) -> bool {
+        self.inner.coopmat_tensor_addressing
+    }
+
+    pub fn coopmat_block_loads(&self) -> bool {
+        self.inner.coopmat_block_loads
     }
 
     pub fn supports_dp4a(&self) -> bool {
@@ -317,14 +338,32 @@ impl VulkanDevice {
         };
         *lock.get_or_init(|| {
             let (source, name) = match dtype {
-                DType::F16 => (
-                    candle_vulkan_kernels::Source::GemmCoopMatF16,
-                    candle_vulkan_kernels::KernelName::GemmCoopMatF16,
-                ),
-                _ => (
-                    candle_vulkan_kernels::Source::GemmCoopMatBf16,
-                    candle_vulkan_kernels::KernelName::GemmCoopMatBf16,
-                ),
+                DType::F16 => {
+                    if self.inner.coopmat_conversions {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatF16Conv,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatF16Conv,
+                        )
+                    } else {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatF16,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatF16,
+                        )
+                    }
+                }
+                _ => {
+                    if self.inner.coopmat_conversions {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatBf16Conv,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatBf16Conv,
+                        )
+                    } else {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatBf16,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatBf16,
+                        )
+                    }
+                }
             };
             if self.inner.kernels.load_entry(source, name).is_err() {
                 return false;
@@ -973,27 +1012,6 @@ impl VulkanDevice {
         let b: Vec<f16> = (0..32 * 16)
             .map(|i| f16::from_f32((i % 16) as f32 * 0.5))
             .collect();
-        let out = vec![0.0f32; 16 * 16];
-        let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(a)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(b)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F32(out)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
-            (
-                VulkanStorageBuffer::F16(a),
-                VulkanStorageBuffer::F16(b),
-                VulkanStorageBuffer::F32(o),
-            ) => (a.clone(), b.clone(), o.clone()),
-            _ => return false,
-        };
         let params = candle_vulkan_kernels::push_constants::GemmParams {
             batch: 1,
             m: 16,
@@ -1004,26 +1022,92 @@ impl VulkanDevice {
             sn: 16,
         };
         let kernels = self.kernels();
-        if self
-            .execute(move |cbb| {
-                candle_vulkan_kernels::call_gemm_coopmat_f32_out::<f16>(
-                    cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
-                )
-                .map_err(|e| e.to_string())
-            })
-            .is_err()
-        {
-            return false;
-        }
-        match out_s.to_cpu_storage() {
-            Ok(cpu) => match cpu.as_slice::<f32>() {
-                Ok(got) => got
-                    .iter()
-                    .enumerate()
-                    .all(|(i, v)| (v - 16.0 * (i % 16) as f32).abs() < 0.05),
+        if self.inner.coopmat_conversions {
+            let out = vec![f16::from_f32(0.0); 16 * 16];
+            let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(a)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(b)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(out)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
+                (
+                    VulkanStorageBuffer::F16(a),
+                    VulkanStorageBuffer::F16(b),
+                    VulkanStorageBuffer::F16(o),
+                ) => (a.clone(), b.clone(), o.clone()),
+                _ => return false,
+            };
+            if self
+                .execute(move |cbb| {
+                    candle_vulkan_kernels::call_gemm_slang::<f16>(
+                        cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .is_err()
+            {
+                return false;
+            }
+            match out_s.to_cpu_storage() {
+                Ok(cpu) => match cpu.as_slice::<f16>() {
+                    Ok(got) => got
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| (v.to_f32() - 16.0 * (i % 16) as f32).abs() < 0.05),
+                    Err(_) => false,
+                },
                 Err(_) => false,
-            },
-            Err(_) => false,
+            }
+        } else {
+            let out = vec![0.0f32; 16 * 16];
+            let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(a)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F16(b)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F32(out)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
+                (
+                    VulkanStorageBuffer::F16(a),
+                    VulkanStorageBuffer::F16(b),
+                    VulkanStorageBuffer::F32(o),
+                ) => (a.clone(), b.clone(), o.clone()),
+                _ => return false,
+            };
+            if self
+                .execute(move |cbb| {
+                    candle_vulkan_kernels::call_gemm_coopmat_f32_out::<f16>(
+                        cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .is_err()
+            {
+                return false;
+            }
+            match out_s.to_cpu_storage() {
+                Ok(cpu) => match cpu.as_slice::<f32>() {
+                    Ok(got) => got
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| (v - 16.0 * (i % 16) as f32).abs() < 0.05),
+                    Err(_) => false,
+                },
+                Err(_) => false,
+            }
         }
     }
 
@@ -1032,61 +1116,106 @@ impl VulkanDevice {
         source: candle_vulkan_kernels::Source,
         name: candle_vulkan_kernels::KernelName,
     ) -> bool {
-        let a = vec![half::bf16::from_f32(1.0); 256];
-        let b: Vec<half::bf16> = (0..256)
+        let a = vec![half::bf16::from_f32(1.0); 16 * 32];
+        let b: Vec<half::bf16> = (0..32 * 16)
             .map(|i| half::bf16::from_f32((i % 16) as f32 * 0.5))
             .collect();
-        let out = vec![half::bf16::from_f32(0.0); 256];
-        let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(a)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(b)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(out)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
-            (
-                VulkanStorageBuffer::BF16(a),
-                VulkanStorageBuffer::BF16(b),
-                VulkanStorageBuffer::BF16(o),
-            ) => (a.clone(), b.clone(), o.clone()),
-            _ => return false,
-        };
         let params = candle_vulkan_kernels::push_constants::GemmParams {
             batch: 1,
             m: 16,
             n: 16,
-            k: 16,
+            k: 32,
             rhs_transposed: 0,
-            sk: 16,
+            sk: 32,
             sn: 16,
         };
         let kernels = self.kernels();
-        if self
-            .execute(move |cbb| {
-                candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
-                    cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
-                )
-                .map_err(|e| e.to_string())
-            })
-            .is_err()
-        {
-            return false;
-        }
-        match out_s.to_cpu_storage() {
-            Ok(cpu) => match cpu.as_slice::<half::bf16>() {
-                Ok(got) => got
-                    .iter()
-                    .enumerate()
-                    .all(|(i, v)| (v.to_f32() - 8.0 * (i % 16) as f32).abs() < 0.5),
+        if self.inner.coopmat_conversions {
+            let out = vec![half::bf16::from_f32(0.0); 16 * 16];
+            let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(a)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(b)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(out)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
+                (
+                    VulkanStorageBuffer::BF16(a),
+                    VulkanStorageBuffer::BF16(b),
+                    VulkanStorageBuffer::BF16(o),
+                ) => (a.clone(), b.clone(), o.clone()),
+                _ => return false,
+            };
+            if self
+                .execute(move |cbb| {
+                    candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
+                        cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .is_err()
+            {
+                return false;
+            }
+            match out_s.to_cpu_storage() {
+                Ok(cpu) => match cpu.as_slice::<half::bf16>() {
+                    Ok(got) => got
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| (v.to_f32() - 16.0 * (i % 16) as f32).abs() < 0.5),
+                    Err(_) => false,
+                },
                 Err(_) => false,
-            },
-            Err(_) => false,
+            }
+        } else {
+            let out = vec![0.0f32; 16 * 16];
+            let a_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(a)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let b_s = match self.storage_from_cpu_storage(&crate::CpuStorage::BF16(b)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let out_s = match self.storage_from_cpu_storage(&crate::CpuStorage::F32(out)) {
+                Ok(s) => s,
+                Err(_) => return false,
+            };
+            let (a_b, b_b, out_b) = match (a_s.buffer(), b_s.buffer(), out_s.buffer()) {
+                (
+                    VulkanStorageBuffer::BF16(a),
+                    VulkanStorageBuffer::BF16(b),
+                    VulkanStorageBuffer::F32(o),
+                ) => (a.clone(), b.clone(), o.clone()),
+                _ => return false,
+            };
+            if self
+                .execute(move |cbb| {
+                    candle_vulkan_kernels::call_gemm_coopmat_f32_out::<half::bf16>(
+                        cbb, &kernels, source, name, &a_b, &b_b, &out_b, &params, 1, 16, 16,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .is_err()
+            {
+                return false;
+            }
+            match out_s.to_cpu_storage() {
+                Ok(cpu) => match cpu.as_slice::<f32>() {
+                    Ok(got) => got
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| (v - 16.0 * (i % 16) as f32).abs() < 0.05),
+                    Err(_) => false,
+                },
+                Err(_) => false,
+            }
         }
     }
 
@@ -1194,21 +1323,21 @@ impl VulkanDevice {
             sn: 16,
         };
         let kernels = self.kernels();
+        let (source, name) = if self.inner.coopmat_conversions {
+            (
+                candle_vulkan_kernels::Source::AffineCoopMatBf16Conv,
+                candle_vulkan_kernels::KernelName::AffineCoopMatBf16Conv,
+            )
+        } else {
+            (
+                candle_vulkan_kernels::Source::AffineCoopMatBf16,
+                candle_vulkan_kernels::KernelName::AffineCoopMatBf16,
+            )
+        };
         if self
             .execute(move |cbb| {
                 candle_vulkan_kernels::call_affine_coopmat_slang::<half::bf16>(
-                    cbb,
-                    &kernels,
-                    candle_vulkan_kernels::Source::AffineCoopMatBf16,
-                    candle_vulkan_kernels::KernelName::AffineCoopMatBf16,
-                    &a_b,
-                    &b_b,
-                    &bias_b,
-                    &out_b,
-                    &params,
-                    1,
-                    16,
-                    16,
+                    cbb, &kernels, source, name, &a_b, &b_b, &bias_b, &out_b, &params, 1, 16, 16,
                 )
                 .map_err(|e| e.to_string())
             })

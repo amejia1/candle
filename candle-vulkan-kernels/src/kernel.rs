@@ -17,8 +17,11 @@ pub enum KernelName {
     GemmF64,
     GemmCoopMatF16,
     GemmCoopMatBf16,
+    GemmCoopMatF16Conv,
+    GemmCoopMatBf16Conv,
     AffineCoopMatF16,
     AffineCoopMatBf16,
+    AffineCoopMatBf16Conv,
     FusedQ40GemmF32,
     FusedQ4kGemmF32,
     FusedQ40GemmMF32,
@@ -541,8 +544,11 @@ impl AsRef<str> for KernelName {
             Self::GemmF64 => "main",
             Self::GemmCoopMatF16 => "main",
             Self::GemmCoopMatBf16 => "main",
+            Self::GemmCoopMatF16Conv => "main",
+            Self::GemmCoopMatBf16Conv => "main",
             Self::AffineCoopMatF16 => "main",
             Self::AffineCoopMatBf16 => "main",
+            Self::AffineCoopMatBf16Conv => "main",
             Self::FusedQ40GemmF32 => "main",
             Self::FusedQ4kGemmF32 => "main",
             Self::FusedQ40GemmMF32 => "main",
@@ -1345,7 +1351,9 @@ pub(crate) fn descriptor_bindings(name: KernelName) -> u32 {
         | KernelName::GemmF16
         | KernelName::GemmF64
         | KernelName::GemmCoopMatF16
-        | KernelName::GemmCoopMatBf16 => 3,
+        | KernelName::GemmCoopMatBf16
+        | KernelName::GemmCoopMatF16Conv
+        | KernelName::GemmCoopMatBf16Conv => 3,
         // fused quant gemm: lhs/w/out (params are push constants).
         KernelName::FusedQ40GemmF32
         | KernelName::FusedQ4kGemmF32
@@ -1599,7 +1607,9 @@ pub(crate) fn descriptor_bindings(name: KernelName) -> u32 {
         // rotary_emb_int: src/dst/cos/sin (params are push constants).
         KernelName::RotaryEmbInt => 4,
         // affine coopmat: lhs/rhs/bias/out (params are push constants).
-        KernelName::AffineCoopMatF16 | KernelName::AffineCoopMatBf16 => 4,
+        KernelName::AffineCoopMatF16
+        | KernelName::AffineCoopMatBf16
+        | KernelName::AffineCoopMatBf16Conv => 4,
         // decode attention: q/k/v; combine: q/scratch/out (params are push
         // constants).
         KernelName::DecodeAttention | KernelName::DecodeAttentionCombine => 5,

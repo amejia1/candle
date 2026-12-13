@@ -5167,14 +5167,18 @@ fn test_vulkan_matmul_coopmat_aligned() {
         return;
     }
     let cpu = candle_core::Device::Cpu;
-    let m = 48usize;
-    let k = 32usize;
-    let n = 48usize;
-    // Values are scaled so the products stay inside the f16/bf16
-    // accumulator range (f16 max 65504; the coop-mat kernels
-    // accumulate in f16).
-    let f: Vec<f32> = (0..(m * k)).map(|i| (i as f32) * 0.02 - 0.3).collect();
-    let g: Vec<f32> = (0..(k * n)).map(|i| (i as f32) * 0.01 - 0.2).collect();
+    // The coopmat dispatch is only selected for matmuls of at least
+    // ~0.5 GFLOP, so use a 1024^3 shape to exercise the coopmat path.
+    let m = 1024usize;
+    let k = 1024usize;
+    let n = 1024usize;
+    // Bounded values keep the products and the f16/bf16 accumulators in range.
+    let f: Vec<f32> = (0..(m * k))
+        .map(|i| ((i % 251) as f32) * 0.001 - 0.125)
+        .collect();
+    let g: Vec<f32> = (0..(k * n))
+        .map(|i| ((i % 241) as f32) * 0.001 - 0.120)
+        .collect();
     // F16.
     let af: Vec<half::f16> = f.iter().map(|x| half::f16::from_f32(*x)).collect();
     let gf: Vec<half::f16> = g.iter().map(|x| half::f16::from_f32(*x)).collect();
@@ -6969,7 +6973,7 @@ fn test_vulkan_fused_add_rms_norm() {
 ///
 /// fallback to the classic kernel).
 #[test]
-fn test_vulkan_matmul_f16_16x16() {
+fn test_vulkan_matmul_f16_coopmat() {
     (*INIT);
     let gpu_id = *GPU_ID;
     let Some(dev) = candle_core::Device::new_vulkan(gpu_id).ok() else {
@@ -6988,14 +6992,16 @@ fn test_vulkan_matmul_f16_16x16() {
         return;
     }
     let cpu = candle_core::Device::Cpu;
-    let m = 16usize;
-    let k = 16usize;
-    let n = 16usize;
+    // Large enough to select the cooperative-matrix dispatch (see the
+    // ~0.5 GFLOP threshold in the Vulkan matmul path).
+    let m = 1024usize;
+    let k = 1024usize;
+    let n = 1024usize;
     let f: Vec<half::f16> = (0..(m * k))
-        .map(|i| half::f16::from_f32((i as f32) * 0.01 - 0.8))
+        .map(|i| half::f16::from_f32(((i % 251) as f32) * 0.001 - 0.125))
         .collect();
     let g: Vec<half::f16> = (0..(k * n))
-        .map(|i| half::f16::from_f32((i as f32) * 0.01 - 0.8))
+        .map(|i| half::f16::from_f32(((i % 241) as f32) * 0.001 - 0.120))
         .collect();
     let ag = candle_core::Tensor::new(f.as_slice(), &dev)
         .unwrap()

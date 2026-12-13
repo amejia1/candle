@@ -42,8 +42,18 @@ layout(push_constant) Params g_Params;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void main_affine(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID)
+void main_affine(
+    uint3 dispatchThreadID : SV_DispatchThreadID,
+    uint3 groupID : SV_GroupID,
+    uint localId : SV_GroupThreadID)
 {
+    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
+    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
+    // operations; the second subgroup would otherwise duplicate the tile.
+    if (localId >= WaveGetLaneCount())
+    {
+        return;
+    }
     uint batch = groupID.z;
     uint row = groupID.x * 16u;
     uint col = groupID.y * 16u;
