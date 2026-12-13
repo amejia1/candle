@@ -1,5 +1,5 @@
 use std::ffi::{CStr, CString};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use ash::vk;
 use ash::vk::TaggedStructure;
@@ -33,30 +33,23 @@ pub struct VulkanCapabilities {
     pub vulkan_memory_model: bool,
 }
 
-/// The `ash` instance, physical device, logical device, and compute queue.
-pub struct VulkanContext {
-    pub entry: ash::Entry,
-    pub instance: ash::Instance,
-    pub physical_device: vk::PhysicalDevice,
-    pub device: ash::Device,
-    pub queue: Mutex<vk::Queue>,
-    pub queue_family_index: u32,
-    pub memory_properties: vk::PhysicalDeviceMemoryProperties,
-    pub limits: vk::PhysicalDeviceLimits,
-    pub properties: vk::PhysicalDeviceProperties,
-    pub capabilities: VulkanCapabilities,
-    pub extension_names: Vec<String>,
+/// The process-wide Vulkan instance. The NVIDIA proprietary driver fails
+/// `vkEnumeratePhysicalDevices` with ERROR_INITIALIZATION_FAILED after
+/// roughly a dozen VkInstance create/destroy cycles in one process, so the
+/// instance is created once per validation mode and shared by all contexts.
+struct SharedInstance {
+    entry: ash::Entry,
+    instance: ash::Instance,
     debug_messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
+    // `vkCreateDevice` and the physical-device queries are externally
+    // synchronized on the instance/physical device, so serialize them.
+    creation_lock: Mutex<()>,
 }
 
-impl VulkanContext {
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn new(options: VulkanContextOptions) -> Result<Arc<Self>, VulkanKernelError> {
+impl SharedInstance {
+    fn new(validation: bool) -> Result<Self, VulkanKernelError> {
         let entry = unsafe { ash::Entry::load() }
             .map_err(|e| VulkanKernelError::Runtime(format!("load Vulkan: {e}")))?;
-        let validation = options.validation
-            || std::env::var("CANDLE_VULKAN_VALIDATION").is_ok()
-            || std::env::var("VK_LAYER_PRINTF_ENABLE").is_ok();
 
         let app_name = CString::new("candle").unwrap();
         let engine_name = CString::new("candle").unwrap();
@@ -114,22 +107,99 @@ impl VulkanContext {
             None
         };
 
-        let physical_devices = unsafe { instance.enumerate_physical_devices() }
+        Ok(Self {
+            entry,
+            instance,
+            debug_messenger,
+            creation_lock: Mutex::new(()),
+        })
+    }
+}
+
+impl Drop for SharedInstance {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some((debug_utils, messenger)) = self.debug_messenger.take() {
+                debug_utils.destroy_debug_utils_messenger(messenger, None);
+            }
+            self.instance.destroy_instance(None);
+        }
+    }
+}
+
+type InstanceCache = std::collections::HashMap<bool, Arc<SharedInstance>>;
+static INSTANCE_CACHE: LazyLock<Mutex<InstanceCache>> =
+    LazyLock::new(|| Mutex::new(InstanceCache::default()));
+
+fn shared_instance(validation: bool) -> Result<Arc<SharedInstance>, VulkanKernelError> {
+    let mut cache = INSTANCE_CACHE
+        .lock()
+        .map_err(|e| VulkanKernelError::Runtime(format!("instance cache: {e}")))?;
+    if let Some(instance) = cache.get(&validation) {
+        return Ok(instance.clone());
+    }
+    let instance = Arc::new(SharedInstance::new(validation)?);
+    cache.insert(validation, instance.clone());
+    Ok(instance)
+}
+
+/// The `ash` instance, physical device, logical device, and compute queue.
+pub struct VulkanContext {
+    pub entry: ash::Entry,
+    pub instance: ash::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    pub device: ash::Device,
+    pub queue: Mutex<vk::Queue>,
+    pub queue_family_index: u32,
+    pub memory_properties: vk::PhysicalDeviceMemoryProperties,
+    pub limits: vk::PhysicalDeviceLimits,
+    pub properties: vk::PhysicalDeviceProperties,
+    pub capabilities: VulkanCapabilities,
+    pub extension_names: Vec<String>,
+    _instance: Arc<SharedInstance>,
+}
+
+impl VulkanContext {
+    pub fn new(options: VulkanContextOptions) -> Result<Arc<Self>, VulkanKernelError> {
+        let validation = options.validation
+            || std::env::var("CANDLE_VULKAN_VALIDATION").is_ok()
+            || std::env::var("VK_LAYER_PRINTF_ENABLE").is_ok();
+        let instance = shared_instance(validation)?;
+        Self::create(options, instance, validation)
+    }
+
+    #[allow(clippy::field_reassign_with_default)]
+    fn create(
+        options: VulkanContextOptions,
+        instance: Arc<SharedInstance>,
+        validation: bool,
+    ) -> Result<Arc<Self>, VulkanKernelError> {
+        let _creation_guard = instance
+            .creation_lock
+            .lock()
+            .map_err(|e| VulkanKernelError::Runtime(format!("creation lock: {e}")))?;
+        let physical_devices = unsafe { instance.instance.enumerate_physical_devices() }
             .map_err(|e| VulkanKernelError::Runtime(format!("physical devices: {e:?}")))?;
         let physical_device = *physical_devices.get(options.gpu_id).ok_or_else(|| {
             VulkanKernelError::Runtime(format!("no physical device {}", options.gpu_id))
         })?;
 
-        let queue_family_index =
-            unsafe { instance.get_physical_device_queue_family_properties(physical_device) }
-                .iter()
-                .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE))
-                .ok_or_else(|| VulkanKernelError::Runtime("no compute queue family".to_string()))?
-                as u32;
+        let queue_family_index = unsafe {
+            instance
+                .instance
+                .get_physical_device_queue_family_properties(physical_device)
+        }
+        .iter()
+        .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE))
+        .ok_or_else(|| VulkanKernelError::Runtime("no compute queue family".to_string()))?
+            as u32;
 
-        let extension_props =
-            unsafe { instance.enumerate_device_extension_properties(physical_device) }
-                .map_err(|e| VulkanKernelError::Runtime(format!("device extensions: {e:?}")))?;
+        let extension_props = unsafe {
+            instance
+                .instance
+                .enumerate_device_extension_properties(physical_device)
+        }
+        .map_err(|e| VulkanKernelError::Runtime(format!("device extensions: {e:?}")))?;
         let extension_names: Vec<String> = extension_props
             .iter()
             .map(|ext| {
@@ -148,7 +218,11 @@ impl VulkanContext {
         let mut supported = FeatureChain::default();
         {
             let mut features2 = supported.as_features2();
-            unsafe { instance.get_physical_device_features2(physical_device, &mut features2) };
+            unsafe {
+                instance
+                    .instance
+                    .get_physical_device_features2(physical_device, &mut features2)
+            };
         }
         let core = supported.features;
         let storage8 = supported.storage8;
@@ -245,17 +319,32 @@ impl VulkanContext {
             .queue_create_infos(std::slice::from_ref(&queue_info))
             .enabled_extension_names(&extension_ptrs);
         device_info.p_next = (&features2 as *const vk::PhysicalDeviceFeatures2<'_>).cast();
-        let device = unsafe { instance.create_device(physical_device, &device_info, None) }
-            .map_err(|e| VulkanKernelError::Runtime(format!("create device: {e:?}")))?;
+        let device = unsafe {
+            instance
+                .instance
+                .create_device(physical_device, &device_info, None)
+        }
+        .map_err(|e| VulkanKernelError::Runtime(format!("create device: {e:?}")))?;
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
-        let memory_properties =
-            unsafe { instance.get_physical_device_memory_properties(physical_device) };
-        let properties = unsafe { instance.get_physical_device_properties(physical_device) };
+        let memory_properties = unsafe {
+            instance
+                .instance
+                .get_physical_device_memory_properties(physical_device)
+        };
+        let properties = unsafe {
+            instance
+                .instance
+                .get_physical_device_properties(physical_device)
+        };
         let limits = properties.limits;
         let mut subgroup_props = vk::PhysicalDeviceSubgroupProperties::default();
         let mut props2 = vk::PhysicalDeviceProperties2::default().push(&mut subgroup_props);
-        unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
+        unsafe {
+            instance
+                .instance
+                .get_physical_device_properties2(physical_device, &mut props2)
+        };
         let subgroup_size = subgroup_props.subgroup_size;
 
         let capabilities = VulkanCapabilities {
@@ -278,10 +367,11 @@ impl VulkanContext {
             "Initializing vulkan device '{}' (f8e4m3_native={fp8} bf16_native={bf16})",
             options.gpu_id
         );
+        drop(_creation_guard);
 
         Ok(Arc::new(Self {
-            entry,
-            instance,
+            entry: instance.entry.clone(),
+            instance: instance.instance.clone(),
             physical_device,
             device,
             queue: Mutex::new(queue),
@@ -291,7 +381,7 @@ impl VulkanContext {
             properties,
             capabilities,
             extension_names,
-            debug_messenger,
+            _instance: instance,
         }))
     }
 
@@ -311,11 +401,7 @@ impl VulkanContext {
 impl Drop for VulkanContext {
     fn drop(&mut self) {
         unsafe {
-            if let Some((debug_utils, messenger)) = self.debug_messenger.take() {
-                debug_utils.destroy_debug_utils_messenger(messenger, None);
-            }
             self.device.destroy_device(None);
-            self.instance.destroy_instance(None);
         }
     }
 }

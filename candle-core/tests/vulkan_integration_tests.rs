@@ -3320,12 +3320,14 @@ fn test_vulkan_binary_ops_f8e4m3() {
     };
     let cpu = candle_core::Device::Cpu;
     let shape = candle_core::Shape::from((4, 8));
-    // Values within f8e4m3 finite range (|x| < 248).
+    // Values within f8e4m3 finite range (|x| < 248). The offset keeps the
+    // divisor away from zero: the sign of an infinity produced by a
+    // division-by-zero differs between the CPU and the Vulkan shader compiler.
     let f: Vec<f32> = (0..32).map(|i| (i % 11) as f32 - 5.0).collect();
     let lv: Vec<microfloat::f8e4m3> = f.iter().map(|x| microfloat::f8e4m3::from_f32(*x)).collect();
     let rv: Vec<microfloat::f8e4m3> = f
         .iter()
-        .map(|x| microfloat::f8e4m3::from_f32(*x * 0.5 + 1.0))
+        .map(|x| microfloat::f8e4m3::from_f32(*x * 0.5 + 1.25))
         .collect();
     let l = candle_core::Tensor::new(lv.as_slice(), &dev)
         .unwrap()

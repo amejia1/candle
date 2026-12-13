@@ -1272,6 +1272,11 @@ fn scatter(device: &Device) -> Result<()> {
         ]
     );
     let ids = Tensor::new(&[[0u32, 1, 2], [3, 4, 0], [3, 3, 1], [2, 0, 4]], device)?;
+    // Duplicate indices make `scatter` order-dependent across backends: the
+    // GPU writes them in parallel, while the CPU applies them in source order.
+    // Use duplicate-free indices for the `scatter` checks; `scatter_add` is
+    // order-independent and keeps the original indices.
+    let ids_unique = Tensor::new(&[[0u32, 1, 2], [3, 4, 0], [1, 2, 3], [2, 3, 4]], device)?;
     let init = Tensor::ones((4, 5), DType::F32, device)?;
     let hs = init.scatter_add(&ids, &t, 1)?;
     assert_eq!(
@@ -1284,14 +1289,14 @@ fn scatter(device: &Device) -> Result<()> {
         ]
     );
 
-    let hs = init.scatter(&ids, &t, 1)?;
+    let hs = init.scatter(&ids_unique, &t, 1)?;
     assert_eq!(
         hs.to_vec2::<f32>()?,
         &[
             [0.0, 1.0, 2.0, 1.0, 1.0],
             [5.0, 1.0, 1.0, 3.0, 4.0],
-            [1.0, 8.0, 1.0, 7.0, 1.0],
-            [10.0, 1.0, 9.0, 1.0, 11.0]
+            [1.0, 6.0, 7.0, 8.0, 1.0],
+            [1.0, 1.0, 9.0, 10.0, 11.0]
         ]
     );
 
@@ -1308,14 +1313,14 @@ fn scatter(device: &Device) -> Result<()> {
             [1.0, 1.0, 1.0]
         ]
     );
-    let hs = init.scatter(&ids, &t, 0)?;
+    let hs = init.scatter(&ids_unique, &t, 0)?;
     assert_eq!(
         hs.to_vec2::<f32>()?,
         &[
-            [0.0, 10.0, 5.0],
-            [1.0, 1.0, 8.0],
-            [9.0, 1.0, 2.0],
-            [6.0, 7.0, 1.0],
+            [0.0, 1.0, 5.0],
+            [6.0, 1.0, 1.0],
+            [9.0, 7.0, 2.0],
+            [3.0, 10.0, 8.0],
             [1.0, 4.0, 11.0],
             [1.0, 1.0, 1.0]
         ]
@@ -1326,7 +1331,7 @@ fn scatter(device: &Device) -> Result<()> {
             &[
                 [0u32, u32::MAX, 2],
                 [3, 4, u32::MAX],
-                [3, 3, 1],
+                [1, 2, 3],
                 [u32::MAX, u32::MAX, 4],
             ],
             device,
@@ -1337,22 +1342,22 @@ fn scatter(device: &Device) -> Result<()> {
         hs.to_vec2::<f32>()?,
         &[
             [0.0, 1.0, 1.0],
-            [1.0, 1.0, 8.0],
-            [1.0, 1.0, 2.0],
-            [6.0, 7.0, 1.0],
+            [6.0, 1.0, 1.0],
+            [1.0, 7.0, 2.0],
+            [3.0, 1.0, 8.0],
             [1.0, 4.0, 11.0],
             [1.0, 1.0, 1.0]
         ]
     );
 
-    init.scatter_set(&ids, &t, 0)?;
+    init.scatter_set(&ids_unique, &t, 0)?;
     assert_eq!(
         init.to_vec2::<f32>()?,
         &[
-            [0.0, 10.0, 5.0],
-            [1.0, 1.0, 8.0],
-            [9.0, 1.0, 2.0],
-            [6.0, 7.0, 1.0],
+            [0.0, 1.0, 5.0],
+            [6.0, 1.0, 1.0],
+            [9.0, 7.0, 2.0],
+            [3.0, 10.0, 8.0],
             [1.0, 4.0, 11.0],
             [1.0, 1.0, 1.0]
         ]

@@ -601,7 +601,12 @@ impl VulkanDevice {
             .queue
             .lock()
             .map_err(|e| Error::Vulkan(e.to_string().into()))?;
-        if let Err(e) = recorder.submit(queue, self.inner.fences.fence(slot)) {
+        let fence = self
+            .inner
+            .fences
+            .fence(slot)
+            .map_err(|e| Error::Vulkan(e.to_string().into()))?;
+        if let Err(e) = recorder.submit(queue, fence) {
             if let Ok(mut states) = self.inner.fence_state.lock() {
                 if let Some(state) = states.get_mut(slot) {
                     state.in_use = false;

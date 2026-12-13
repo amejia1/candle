@@ -45,7 +45,7 @@ fn test_fill_f32_roundtrip() {
     call_test_fill_f32(&mut recorder, &kernels, &output, 256).expect("dispatch");
     let queue = *context.queue.lock().expect("queue lock");
     recorder
-        .submit(queue, fences.fence(0))
+        .submit(queue, fences.fence(0).expect("fence"))
         .expect("submit command buffer");
     assert!(fences.wait(0, 10_000_000_000).expect("fence wait"));
     fences.reset(0).expect("fence reset");

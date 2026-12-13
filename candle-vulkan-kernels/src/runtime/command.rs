@@ -77,33 +77,46 @@ impl Drop for CommandPoolRing {
     }
 }
 
-/// A ring of fences, one per in-flight batch.
+/// A ring of fences, one per in-flight batch. Fences are created on first use
+/// so a process with many devices does not exhaust the driver's fence budget
+/// before any work is submitted.
 pub struct FenceRing {
     device: ash::Device,
-    fences: Vec<vk::Fence>,
+    fences: Mutex<Vec<Option<vk::Fence>>>,
 }
 
 impl FenceRing {
     pub fn new(device: &ash::Device, count: usize) -> Result<Self, VulkanKernelError> {
-        let mut fences = Vec::with_capacity(count);
-        for _ in 0..count {
-            let info = vk::FenceCreateInfo::default();
-            let fence = unsafe { device.create_fence(&info, None) }
-                .map_err(|e| VulkanKernelError::Runtime(format!("fence: {e:?}")))?;
-            fences.push(fence);
-        }
         Ok(Self {
             device: device.clone(),
-            fences,
+            fences: Mutex::new(vec![None; count]),
         })
     }
 
-    pub fn fence(&self, slot: usize) -> vk::Fence {
-        self.fences[slot]
+    fn ensure(&self, slot: usize) -> Result<vk::Fence, VulkanKernelError> {
+        let mut fences = self
+            .fences
+            .lock()
+            .map_err(|e| VulkanKernelError::Runtime(format!("fence lock: {e}")))?;
+        let entry = fences
+            .get_mut(slot)
+            .ok_or_else(|| VulkanKernelError::Runtime("fence slot".into()))?;
+        if let Some(fence) = *entry {
+            return Ok(fence);
+        }
+        let info = vk::FenceCreateInfo::default();
+        let fence = unsafe { self.device.create_fence(&info, None) }
+            .map_err(|e| VulkanKernelError::Runtime(format!("fence: {e:?}")))?;
+        *entry = Some(fence);
+        Ok(fence)
+    }
+
+    pub fn fence(&self, slot: usize) -> Result<vk::Fence, VulkanKernelError> {
+        self.ensure(slot)
     }
 
     pub fn wait(&self, slot: usize, timeout_ns: u64) -> Result<bool, VulkanKernelError> {
-        let fence = self.fences[slot];
+        let fence = self.ensure(slot)?;
         match unsafe { self.device.wait_for_fences(&[fence], true, timeout_ns) } {
             Ok(()) => Ok(true),
             Err(vk::Result::TIMEOUT) => Ok(false),
@@ -112,14 +125,17 @@ impl FenceRing {
     }
 
     pub fn reset(&self, slot: usize) -> Result<(), VulkanKernelError> {
-        vk_ok(unsafe { self.device.reset_fences(&[self.fences[slot]]) })
+        let fence = self.ensure(slot)?;
+        vk_ok(unsafe { self.device.reset_fences(&[fence]) })
     }
 }
 
 impl Drop for FenceRing {
     fn drop(&mut self) {
-        for fence in &self.fences {
-            unsafe { self.device.destroy_fence(*fence, None) };
+        if let Ok(fences) = self.fences.lock() {
+            for fence in fences.iter().flatten() {
+                unsafe { self.device.destroy_fence(*fence, None) };
+            }
         }
     }
 }
