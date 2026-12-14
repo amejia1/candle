@@ -1,21 +1,21 @@
 // Tiled bf16 affine (matrix product + bias) via cooperative matrices:
 // out[b, m, n] = lhs[b, m, k] @ rhs[b, k, n] + bias[n].
 //
-// Same tiling as the cooperative-matrix GEMM kernel: one 64-thread
-// workgroup (one subgroup) computes a 16x16 output tile and the K
-// dimension is reduced in 16-wide slabs, accumulated in the BFloat16
-// accumulator matrix. The bias (stored in BFloat16) seeds the
-// accumulator through a zero-row-stride load: the same 16 bias values
-// are loaded into all 16 rows of the tile, so the bias is added once
-// to the accumulated product per output column. The tile is stored
-// with the native cooperative-matrix store.
+// One 64-thread workgroup computes 16x16 output tiles: one tile on
+// wave64 (AMD), two on wave32 (NVIDIA). Each subgroup handles a
+// different column tile. The K dimension is reduced in 16-wide slabs.
+//
+// The COOPMAT_CONVERT variant accumulates in f32, adds the bias with a
+// MapElement epilogue, and converts to bf16 in registers. The fallback
+// variant keeps the BFloat16 accumulator and seeds it with a
+// zero-row-stride bias load.
 //
 // The tile row strides (k for lhs, n for rhs/out) must satisfy the
 // cooperative-matrix load/store alignment: a multiple of 8 elements
 // (16 bytes) for the 16-bit element types. m, n and k must be multiples
 // of 16 (the caller gates cooperative-matrix dispatch on it): the
-// load/store has no bounds check. The bias load is in range because the
-// bias has n elements and n is a multiple of 16.
+// load/store has no bounds check. The bias access is in range because
+// the bias has n elements and n is a multiple of 16.
 //
 // The rhs may be stored transposed as (b, n, k); params[4]
 // (rhs_transposed, 0/1) selects the load layout.
@@ -23,11 +23,6 @@
 // The cooperative-matrix load/store base and stride are computed in
 // 32-bit unsigned arithmetic: some drivers (RADV) miscompile the
 // load/store when the base/stride are passed as 64-bit values.
-//
-// Some drivers do not support a BFloat16 accumulator for the 16x16x16
-// BFloat16 input shape; the pipeline then fails to build and the host
-// falls back to the unfused matmul + add (the host probes the kernel
-// once before using it).
 //
 // Params: [0]=batch, [1]=m, [2]=n, [3]=k, [4]=rhs_transposed (0/1)
 import common_gemm;
@@ -66,30 +61,42 @@ void main_affine(
     uint3 groupID : SV_GroupID,
     uint localId : SV_GroupThreadID)
 {
-    // The workgroup is sized for wave64 devices (AMD). On wave32 devices
-    // (NVIDIA) only the first subgroup may execute the cooperative-matrix
-    // operations; the second subgroup would otherwise duplicate the tile.
-    if (localId >= WaveGetLaneCount())
+    uint lanes = WaveGetLaneCount();
+    uint tiles_per_workgroup = 64u / lanes;
+    uint subgroup = localId / lanes;
+    uint m = (uint)g_Params.m;
+    uint n = (uint)g_Params.n;
+    uint k = (uint)g_Params.k;
+    // With a single column tile, keep the second wave32 subgroup out of
+    // the cooperative-matrix operations entirely; returning after the
+    // tile-column computation is not equivalent on all drivers.
+    if (n <= 16u)
+    {
+        if (localId >= lanes)
+        {
+            return;
+        }
+    }
+    else if (subgroup >= tiles_per_workgroup)
     {
         return;
     }
     uint batch = groupID.z;
     uint row = groupID.x * 16u;
-    uint col = groupID.y * 16u;
-    uint m = (uint)g_Params.m;
-    uint n = (uint)g_Params.n;
-    uint k = (uint)g_Params.k;
+    uint col = (groupID.y * tiles_per_workgroup + subgroup) * 16u;
     uint rt = (uint)g_Params.rhs_transposed;
     uint sk = (uint)g_Params.sk;
     uint sn = (uint)g_Params.sn;
 
-    // Zero row-stride load: bias[col..col+16] replicated across all
-    // 16 rows of the tile.
 #ifdef COOPMAT_CONVERT
+    // Zero row-stride load: bias[col..col+16] replicated across all
+    // 16 rows of the tile, then widened to the f32 accumulator.
     MatBias_t matBias = MatBias_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
         g_Bias, col, 0);
     MatC_t matC = MatC_t(matBias);
 #else
+    // Zero row-stride load: bias[col..col+16] replicated across all
+    // 16 rows of the tile.
     MatC_t matC = MatC_t.Load<linalg.CoopMatMatrixLayout.RowMajor>(
         g_Bias, col, 0);
 #endif

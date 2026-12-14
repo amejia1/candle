@@ -50,7 +50,7 @@ pub mod unary_slang;
 pub mod upsample_slang;
 pub mod where_slang;
 pub mod zero_fill;
-pub use affine::{call_affine_coopmat_slang, call_affine_slang};
+pub use affine::{call_affine_coopmat_slang, call_affine_slang, call_affine_wg_coopmat_slang};
 
 pub use add_rms_norm_slang::call_add_rms_norm_slang;
 pub use argsort_slang::call_argsort_slang;
@@ -74,6 +74,7 @@ pub use gemm::call_gemm_coopmat_f32_out;
 pub use gemm::call_gemm_fp8_coopmat;
 pub use gemm::call_gemm_quant_coopmat;
 pub use gemm::call_gemm_slang;
+pub use gemm::call_gemm_wg_coopmat;
 pub use index_add_slang::call_index_add_slang;
 pub use kv_row_copy_slang::call_kv_row_copy_slang;
 pub use layer_norm_slang::call_layer_norm_slang;

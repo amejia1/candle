@@ -10803,7 +10803,33 @@ impl BackendStorage for VulkanStorage {
                     && m >= 128
                     && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 1_000_000_000;
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
-                if use_coopmat {
+                let use_wg = use_coopmat
+                    && self.device.coopmat_workgroup_scope()
+                    && self.device.coopmat_conversions()
+                    && m >= 256
+                    && n >= 1024
+                    && k >= 1024
+                    && m.saturating_mul(n) >= 1_000_000
+                    && m.is_multiple_of(32)
+                    && n.is_multiple_of(32);
+                if use_wg {
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_gemm_wg_coopmat::<half::f16>(
+                            cbb,
+                            &kernels,
+                            candle_vulkan_kernels::Source::GemmCoopMatWgF16,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatWgF16,
+                            &input,
+                            &rhs_buf,
+                            &out_buf,
+                            &params,
+                            bsz,
+                            m,
+                            n,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                } else if use_coopmat {
                     if self.device.coopmat_conversions() {
                         // Convert the f32 accumulator to f16 in registers
                         // and store the f16 tile directly.
@@ -10965,9 +10991,35 @@ impl BackendStorage for VulkanStorage {
                     && n % 16 == 0
                     && m >= 128
                     && k >= 64
-                    && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 1_000_000_000;
+                    && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 100_000_000;
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
-                if use_coopmat {
+                let use_wg = use_coopmat
+                    && self.device.coopmat_workgroup_scope()
+                    && self.device.coopmat_conversions()
+                    && m >= 256
+                    && n >= 1024
+                    && k >= 1024
+                    && m.saturating_mul(n) >= 1_000_000
+                    && m.is_multiple_of(32)
+                    && n.is_multiple_of(32);
+                if use_wg {
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_gemm_wg_coopmat::<half::bf16>(
+                            cbb,
+                            &kernels,
+                            candle_vulkan_kernels::Source::GemmCoopMatWgBf16,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatWgBf16,
+                            &input,
+                            &rhs_buf,
+                            &out_buf,
+                            &params,
+                            bsz,
+                            m,
+                            n,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                } else if use_coopmat {
                     let (source, name) = if self.device.coopmat_conversions() {
                         (
                             candle_vulkan_kernels::Source::GemmCoopMatBf16Conv,
@@ -11032,11 +11084,27 @@ impl BackendStorage for VulkanStorage {
         // multiples of 16 (the cooperative-matrix load/store constraints,
         // see matmul); anything else falls back to the unfused matmul +
         // add.
+        let fused_affine_shape = match self.dtype {
+            // F16 matmul has a fast classic path for small/medium
+            // matrices; the fused affine kernel only pays off once the
+            // cooperative-matrix GEMM itself is used.
+            DType::F16 => {
+                m >= 256
+                    && n >= 1024
+                    && k >= 1024
+                    && bsz.saturating_mul(m).saturating_mul(n).saturating_mul(k) >= 400_000_000
+            }
+            // BF16 matmul falls back to f32, so the fused BF16 affine
+            // kernel wins even for small matrices.
+            DType::BF16 => true,
+            _ => false,
+        };
         if matches!(self.dtype, DType::F16 | DType::BF16)
             && self.dtype == rhs.dtype
             && m % 16 == 0
             && k % 16 == 0
             && n % 16 == 0
+            && fused_affine_shape
             && self.device.coopmat_affine_available(self.dtype)
         {
             if let Some(out) = self.affine_coopmat(rhs, bias, bmnk, lhs_l, rhs_l, bias_l)? {
@@ -12626,6 +12694,16 @@ impl VulkanStorage {
         };
         let out = VulkanStorage::new(&self.device, bsz * m * n, self.dtype)?;
         let kernels = self.device.kernels();
+        let wg_shape = m.saturating_mul(n) >= 1_000_000;
+        let use_wg = self.device.coopmat_workgroup_scope()
+            && self.device.coopmat_conversions()
+            && self.device.coopmat_per_element()
+            && m >= 256
+            && n >= 1024
+            && k >= 1024
+            && wg_shape
+            && m.is_multiple_of(32)
+            && n.is_multiple_of(32);
         match self.dtype {
             DType::F16 => {
                 let input: BufferView<half::f16> = match &self.buffer {
@@ -12667,23 +12745,46 @@ impl VulkanStorage {
                     }
                 };
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
-                self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_affine_coopmat_slang::<half::f16>(
-                        cbb,
-                        &kernels,
-                        candle_vulkan_kernels::Source::AffineCoopMatF16,
-                        candle_vulkan_kernels::KernelName::AffineCoopMatF16,
-                        &input,
-                        &rhs_buf,
-                        &bias_buf,
-                        &out_buf,
-                        &params,
-                        bsz,
-                        m,
-                        n,
-                    )
-                    .map_err(|e| e.to_string())
-                })?;
+                if use_wg {
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_affine_wg_coopmat_slang::<half::f16>(
+                            cbb,
+                            &kernels,
+                            candle_vulkan_kernels::Source::AffineCoopMatWgF16,
+                            candle_vulkan_kernels::KernelName::AffineCoopMatWgF16,
+                            &input,
+                            &rhs_buf,
+                            &bias_buf,
+                            &out_buf,
+                            &params,
+                            bsz,
+                            m,
+                            n,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                } else {
+                    let tile_cols = self.device.coopmat_tiles_per_workgroup();
+                    let (source, name) =
+                        if self.device.coopmat_conversions() && self.device.coopmat_per_element() {
+                            (
+                                candle_vulkan_kernels::Source::AffineCoopMatF16Conv,
+                                candle_vulkan_kernels::KernelName::AffineCoopMatF16Conv,
+                            )
+                        } else {
+                            (
+                                candle_vulkan_kernels::Source::AffineCoopMatF16,
+                                candle_vulkan_kernels::KernelName::AffineCoopMatF16,
+                            )
+                        };
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_affine_coopmat_slang::<half::f16>(
+                            cbb, &kernels, source, name, &input, &rhs_buf, &bias_buf, &out_buf,
+                            &params, bsz, m, n, tile_cols,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                }
             }
             DType::BF16 => {
                 let input: BufferView<half::bf16> = match &self.buffer {
@@ -12725,24 +12826,46 @@ impl VulkanStorage {
                     }
                 };
                 let params = self.gemm_params(bsz, m, n, k, rhs_transposed);
-                let (source, name) = if self.device.coopmat_conversions() {
-                    (
-                        candle_vulkan_kernels::Source::AffineCoopMatBf16Conv,
-                        candle_vulkan_kernels::KernelName::AffineCoopMatBf16Conv,
-                    )
+                if use_wg {
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_affine_wg_coopmat_slang::<half::bf16>(
+                            cbb,
+                            &kernels,
+                            candle_vulkan_kernels::Source::AffineCoopMatWgBf16,
+                            candle_vulkan_kernels::KernelName::AffineCoopMatWgBf16,
+                            &input,
+                            &rhs_buf,
+                            &bias_buf,
+                            &out_buf,
+                            &params,
+                            bsz,
+                            m,
+                            n,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
                 } else {
-                    (
-                        candle_vulkan_kernels::Source::AffineCoopMatBf16,
-                        candle_vulkan_kernels::KernelName::AffineCoopMatBf16,
-                    )
-                };
-                self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_affine_coopmat_slang::<half::bf16>(
-                        cbb, &kernels, source, name, &input, &rhs_buf, &bias_buf, &out_buf,
-                        &params, bsz, m, n,
-                    )
-                    .map_err(|e| e.to_string())
-                })?;
+                    let tile_cols = self.device.coopmat_tiles_per_workgroup();
+                    let (source, name) =
+                        if self.device.coopmat_conversions() && self.device.coopmat_per_element() {
+                            (
+                                candle_vulkan_kernels::Source::AffineCoopMatBf16Conv,
+                                candle_vulkan_kernels::KernelName::AffineCoopMatBf16Conv,
+                            )
+                        } else {
+                            (
+                                candle_vulkan_kernels::Source::AffineCoopMatBf16,
+                                candle_vulkan_kernels::KernelName::AffineCoopMatBf16,
+                            )
+                        };
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_affine_coopmat_slang::<half::bf16>(
+                            cbb, &kernels, source, name, &input, &rhs_buf, &bias_buf, &out_buf,
+                            &params, bsz, m, n, tile_cols,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                }
             }
             _ => {
                 return Err(Error::Vulkan(

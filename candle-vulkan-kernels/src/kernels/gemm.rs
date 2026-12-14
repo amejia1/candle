@@ -129,6 +129,35 @@ pub fn call_gemm_fp8_coopmat(
     Ok(())
 }
 
+/// Records a workgroup-scope cooperative-matrix GEMM with 32x32 output
+/// tiles. One 64-thread workgroup computes each tile.
+pub fn call_gemm_wg_coopmat<T>(
+    cbb: &mut CommandRecorder<'_>,
+    kernels: &AshKernels,
+    source: Source,
+    name: KernelName,
+    lhs: &BufferView<T>,
+    rhs: &BufferView<T>,
+    output: &BufferView<T>,
+    params: &GemmParams,
+    batch: usize,
+    m: usize,
+    n: usize,
+) -> Result<(), VulkanKernelError> {
+    kernels.prime_coopmat_output(cbb, output)?;
+    let entry = kernels.load_entry(source, name)?;
+    let info0 = buf_info(lhs);
+    let info1 = buf_info(rhs);
+    let info2 = buf_info(output);
+    let writes = [(0, info0), (1, info1), (2, info2)];
+    let set = descriptor_set(cbb, kernels, &entry.set_layout, &writes)?;
+    cbb.bind_pipeline_compute(entry.pipeline);
+    cbb.bind_descriptor_sets(entry.layout, set);
+    cbb.push_constants(entry.layout, params);
+    cbb.dispatch([m.div_ceil(32) as u32, n.div_ceil(32) as u32, batch as u32]);
+    Ok(())
+}
+
 /// Records a cooperative-matrix GEMM whose accumulator (and output) is f32
 /// while the inputs stay `In` (f16 or bf16). The f32 accumulation avoids the
 /// precision loss of the narrow f16/bf16 accumulator over long K reductions;

@@ -43,6 +43,35 @@ pub fn call_affine_slang<T>(
 /// type `T` (the dtype's GPU storage type). `params` is pushed through the pipeline's push constant
 /// block; the dispatch is
 /// `(ceil(m/16), ceil(n/16), batch)` workgroups of 64.
+pub fn call_affine_wg_coopmat_slang<T>(
+    cbb: &mut CommandRecorder<'_>,
+    kernels: &AshKernels,
+    source: Source,
+    name: KernelName,
+    lhs: &BufferView<T>,
+    rhs: &BufferView<T>,
+    bias: &BufferView<T>,
+    output: &BufferView<T>,
+    params: &GemmParams,
+    batch: usize,
+    m: usize,
+    n: usize,
+) -> Result<(), VulkanKernelError> {
+    kernels.prime_coopmat_output(cbb, output)?;
+    let entry = kernels.load_entry(source, name)?;
+    let info0 = crate::kernels::dispatch::buf_info(lhs);
+    let info1 = crate::kernels::dispatch::buf_info(rhs);
+    let info2 = crate::kernels::dispatch::buf_info(bias);
+    let info3 = crate::kernels::dispatch::buf_info(output);
+    let writes = [(0, info0), (1, info1), (2, info2), (3, info3)];
+    let set = descriptor_set(cbb, kernels, &entry.set_layout, &writes)?;
+    cbb.bind_pipeline_compute(entry.pipeline);
+    cbb.bind_descriptor_sets(entry.layout, set);
+    cbb.push_constants(entry.layout, params);
+    cbb.dispatch([m.div_ceil(32) as u32, n.div_ceil(32) as u32, batch as u32]);
+    Ok(())
+}
+
 pub fn call_affine_coopmat_slang<T>(
     cbb: &mut CommandRecorder<'_>,
     kernels: &AshKernels,
@@ -56,6 +85,7 @@ pub fn call_affine_coopmat_slang<T>(
     batch: usize,
     m: usize,
     n: usize,
+    tile_cols_per_workgroup: usize,
 ) -> Result<(), VulkanKernelError> {
     // RADV workaround: prime the output buffer so a readback recorded
     // after this dispatch in the same command buffer sees the kernel's
@@ -72,6 +102,10 @@ pub fn call_affine_coopmat_slang<T>(
     cbb.bind_pipeline_compute(entry.pipeline);
     cbb.bind_descriptor_sets(entry.layout, set);
     cbb.push_constants(entry.layout, params);
-    cbb.dispatch([m.div_ceil(16) as u32, n.div_ceil(16) as u32, batch as u32]);
+    cbb.dispatch([
+        m.div_ceil(16) as u32,
+        n.div_ceil(16).div_ceil(tile_cols_per_workgroup) as u32,
+        batch as u32,
+    ]);
     Ok(())
 }

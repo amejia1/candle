@@ -40,6 +40,13 @@ fn main() {
             println!("cargo:rerun-if-changed={}", path.display());
             continue;
         }
+        if WG_SHADERS.iter().any(|s| *s == &*name) {
+            let wg_out = Path::new(&out_dir).join(format!("{name}.spv"));
+            let wg_flags: Vec<&str> = vec!["-capability", "spirv_1_6"];
+            compile_slang(&path, &wg_out, None, &[], &wg_flags);
+            println!("cargo:rerun-if-changed={}", path.display());
+            continue;
+        }
         if BLOCK_LOAD_SHADERS.iter().any(|s| *s == &*name) {
             let block_out = Path::new(&out_dir).join(format!("{name}.spv"));
             let block_flags: Vec<&str> = vec![
@@ -229,6 +236,7 @@ fn coopmat_flags(name: &str) -> &'static [&'static str] {
 const COOPMAT_CONVERT_SHADERS: &[(&str, &str)] = &[
     ("gemm_coopmat_f16", "gemm_coopmat_f16_conv"),
     ("gemm_coopmat_bf16", "gemm_coopmat_bf16_conv"),
+    ("affine_coopmat_f16", "affine_coopmat_f16_conv"),
     ("affine_coopmat_bf16", "affine_coopmat_bf16_conv"),
 ];
 
@@ -243,6 +251,16 @@ fn coopmat_convert_name(name: &str) -> Option<&'static str> {
 /// `FloatE4M3` type; Slang emits the FP8 and cooperative-matrix
 /// capabilities from the shader itself.
 const FP8_SHADERS: &[&str] = &["gemm_fp8_coopmat"];
+
+/// Workgroup-scope cooperative-matrix GEMM shaders. They use
+/// `MemoryScope.Workgroup` tiles and Slang emits the workgroup-scope and
+/// conversion capabilities from the shader itself.
+const WG_SHADERS: &[&str] = &[
+    "gemm_coopmat_wg_f16",
+    "gemm_coopmat_wg_bf16",
+    "affine_coopmat_wg_f16",
+    "affine_coopmat_wg_bf16",
+];
 
 /// Shaders that require `VK_NV_cooperative_matrix2` block loads (decode
 /// functions) in addition to tensor addressing and conversions. They are
