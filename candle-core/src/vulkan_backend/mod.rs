@@ -226,11 +226,11 @@ impl BackendDevice for VulkanDevice {
             }
             DType::F8E4M3 => {
                 let uniform = rand::distr::Uniform::new(
-                    microfloat::f8e4m3::from_f64(min),
-                    microfloat::f8e4m3::from_f64(max),
+                    microfloat::f8e4m3fn::from_f64(min),
+                    microfloat::f8e4m3fn::from_f64(max),
                 )
                 .map_err(Error::wrap)?;
-                let data: Vec<microfloat::f8e4m3> =
+                let data: Vec<microfloat::f8e4m3fn> =
                     (0..elem_count).map(|_| rng.sample(uniform)).collect();
                 CpuStorage::F8E4M3(data)
             }
@@ -296,8 +296,8 @@ impl BackendDevice for VulkanDevice {
             DType::F8E4M3 => {
                 // f8e4m3 has no Float impl: draw in f64 and convert.
                 let normal = rand_distr::Normal::new(mean, std).map_err(Error::wrap)?;
-                let data: Vec<microfloat::f8e4m3> = (0..elem_count)
-                    .map(|_| microfloat::f8e4m3::from_f64(normal.sample(&mut rng)))
+                let data: Vec<microfloat::f8e4m3fn> = (0..elem_count)
+                    .map(|_| microfloat::f8e4m3fn::from_f64(normal.sample(&mut rng)))
                     .collect();
                 CpuStorage::F8E4M3(data)
             }
@@ -333,7 +333,7 @@ pub enum VulkanStorageBuffer {
     F16(BufferView<half::f16>),
     F32(BufferView<f32>),
     F64(BufferView<f64>),
-    F8E4M3(BufferView<microfloat::f8e4m3>),
+    F8E4M3(BufferView<microfloat::f8e4m3fn>),
     // Dummy types that store raw bytes
     F6E2M3(BufferView<microfloat::f6e2m3fn>),
     F6E3M2(BufferView<microfloat::f6e3m2fn>),
@@ -437,7 +437,7 @@ impl VulkanStorage {
             }
             DType::F32 => VulkanStorageBuffer::F32(Self::new_pooled::<f32>(device, dtype, size)?),
             DType::F64 => VulkanStorageBuffer::F64(Self::new_pooled::<f64>(device, dtype, size)?),
-            DType::F8E4M3 => VulkanStorageBuffer::F8E4M3(Self::new_pooled::<microfloat::f8e4m3>(
+            DType::F8E4M3 => VulkanStorageBuffer::F8E4M3(Self::new_pooled::<microfloat::f8e4m3fn>(
                 device, dtype, size,
             )?),
             DType::F6E2M3 => VulkanStorageBuffer::F6E2M3(Self::new_pooled::<microfloat::f6e2m3fn>(
@@ -1909,7 +1909,7 @@ impl BackendStorage for VulkanStorage {
                     }
                 };
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_affine_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_affine_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::AffineF8e4m3,
@@ -2136,7 +2136,7 @@ impl BackendStorage for VulkanStorage {
                     }
                 };
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::UnaryF8e4m3,
@@ -2359,7 +2359,7 @@ impl BackendStorage for VulkanStorage {
                     }
                 };
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::UnaryF8e4m3,
@@ -3393,7 +3393,7 @@ impl BackendStorage for VulkanStorage {
                 };
                 let (input, rhs_buf, out_buf) = (input, rhs_buf, out_buf);
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_cmp_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_cmp_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::CmpF8e4m3,
@@ -6457,7 +6457,7 @@ impl BackendStorage for VulkanStorage {
                     }
                 };
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_unary_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::UnaryF8e4m3,
@@ -7020,7 +7020,7 @@ impl BackendStorage for VulkanStorage {
                 };
                 let (input, rhs_buf, out_buf) = (input, rhs_buf, out_buf);
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_binary_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_binary_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::BinaryF8e4m3,
@@ -7846,7 +7846,7 @@ impl BackendStorage for VulkanStorage {
                 };
                 let (t_buf, f_buf, out_buf) = (t_buf, f_buf, out_buf);
                 self.device.execute(move |cbb| {
-                    candle_vulkan_kernels::call_where_slang::<microfloat::f8e4m3>(
+                    candle_vulkan_kernels::call_where_slang::<microfloat::f8e4m3fn>(
                         cbb,
                         &kernels,
                         Source::WhereF8e4m3,
