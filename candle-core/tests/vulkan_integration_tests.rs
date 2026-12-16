@@ -31,6 +31,7 @@
 
 use ash::vk;
 use candle_core::{backend::BackendDevice, backend::BackendStorage, VulkanDevice};
+use float8::F8E4M3 as f8e4m3;
 use std::sync::LazyLock;
 
 static INIT: LazyLock<()> = LazyLock::new(|| {
@@ -520,16 +521,12 @@ fn test_vulkan_device_fill_f4() {
     assert_eq!(data.len(), 16);
     // Every element must be a raw byte matching its index.
     for (index, value) in data.iter().enumerate() {
-        assert_eq!(
-            value.to_bits(),
-            index as u8,
-            "fill_f4 mismatch at index {index}"
-        );
+        assert_eq!(*value, index as u8, "fill_f4 mismatch at index {index}");
     }
     // All values must be distinct.
     let unique = data
         .iter()
-        .map(|v| v.to_bits())
+        .copied()
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(unique.len(), 16, "fill_f4 produced duplicate values");
     tracing::debug!("Vulkan device {gpu_id} fill_f4 round-tripped OK");
@@ -557,16 +554,12 @@ fn test_vulkan_device_fill_f6e2m3() {
     assert_eq!(data.len(), 64);
     // Every element must be a raw byte matching its index.
     for (index, value) in data.iter().enumerate() {
-        assert_eq!(
-            value.to_bits(),
-            index as u8,
-            "fill_f6e2m3 mismatch at index {index}"
-        );
+        assert_eq!(*value, index as u8, "fill_f6e2m3 mismatch at index {index}");
     }
     // All values must be distinct.
     let unique = data
         .iter()
-        .map(|v| v.to_bits())
+        .copied()
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(unique.len(), 64, "fill_f6e2m3 produced duplicate values");
     tracing::debug!("Vulkan device {gpu_id} fill_f6e2m3 round-tripped OK");
@@ -594,16 +587,12 @@ fn test_vulkan_device_fill_f6e3m2() {
     assert_eq!(data.len(), 64);
     // Every element must be a raw byte matching its index.
     for (index, value) in data.iter().enumerate() {
-        assert_eq!(
-            value.to_bits(),
-            index as u8,
-            "fill_f6e3m2 mismatch at index {index}"
-        );
+        assert_eq!(*value, index as u8, "fill_f6e3m2 mismatch at index {index}");
     }
     // All values must be distinct.
     let unique = data
         .iter()
-        .map(|v| v.to_bits())
+        .copied()
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(unique.len(), 64, "fill_f6e3m2 produced duplicate values");
     tracing::debug!("Vulkan device {gpu_id} fill_f6e3m2 round-tripped OK");
@@ -668,16 +657,12 @@ fn test_vulkan_device_fill_f8e8m0() {
     assert_eq!(data.len(), 256);
     // Every element must be a raw byte matching its index.
     for (index, value) in data.iter().enumerate() {
-        assert_eq!(
-            value.to_bits(),
-            index as u8,
-            "fill_f8e8m0 mismatch at index {index}"
-        );
+        assert_eq!(*value, index as u8, "fill_f8e8m0 mismatch at index {index}");
     }
     // All values must be distinct.
     let unique = data
         .iter()
-        .map(|v| v.to_bits())
+        .copied()
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(unique.len(), 256, "fill_f8e8m0 produced duplicate values");
     tracing::debug!("Vulkan device {gpu_id} fill_f8e8m0 round-tripped OK");
@@ -3324,13 +3309,10 @@ fn test_vulkan_binary_ops_f8e4m3() {
     // divisor away from zero: the sign of an infinity produced by a
     // division-by-zero differs between the CPU and the Vulkan shader compiler.
     let f: Vec<f32> = (0..32).map(|i| (i % 11) as f32 - 5.0).collect();
-    let lv: Vec<microfloat::f8e4m3fn> = f
+    let lv: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
+    let rv: Vec<f8e4m3> = f
         .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-        .collect();
-    let rv: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x * 0.5 + 1.25))
+        .map(|x| f8e4m3::from_f32(*x * 0.5 + 1.25))
         .collect();
     let l = candle_core::Tensor::new(lv.as_slice(), &dev)
         .unwrap()
@@ -3349,11 +3331,11 @@ fn test_vulkan_binary_ops_f8e4m3() {
         .reshape(shape.clone())
         .unwrap();
     // Same-dtype scalar broadcast (avoids to_dtype).
-    let s_dev = candle_core::Tensor::new(microfloat::f8e4m3fn::from_f32(1.5), &dev)
+    let s_dev = candle_core::Tensor::new(f8e4m3::from_f32(1.5), &dev)
         .unwrap()
         .broadcast_as(shape.clone())
         .unwrap();
-    let s_cpu = candle_core::Tensor::new(microfloat::f8e4m3fn::from_f32(1.5), &cpu)
+    let s_cpu = candle_core::Tensor::new(f8e4m3::from_f32(1.5), &cpu)
         .unwrap()
         .broadcast_as(shape.clone())
         .unwrap();
@@ -3369,14 +3351,14 @@ fn test_vulkan_binary_ops_f8e4m3() {
     ];
     let mut failures = 0usize;
     for (name, g, c) in cases.iter() {
-        let gv: Vec<microfloat::f8e4m3fn> = g
-            .to_vec2::<microfloat::f8e4m3fn>()
+        let gv: Vec<f8e4m3> = g
+            .to_vec2::<f8e4m3>()
             .unwrap()
             .into_iter()
             .flatten()
             .collect();
-        let cv: Vec<microfloat::f8e4m3fn> = c
-            .to_vec2::<microfloat::f8e4m3fn>()
+        let cv: Vec<f8e4m3> = c
+            .to_vec2::<f8e4m3>()
             .unwrap()
             .into_iter()
             .flatten()
@@ -3474,13 +3456,10 @@ fn test_vulkan_cmp_ops_f8e4m3() {
     let cpu = candle_core::Device::Cpu;
     let shape = candle_core::Shape::from((4, 8));
     let f: Vec<f32> = (0..32).map(|i| (i as f32) - 16.0).collect();
-    let lv: Vec<microfloat::f8e4m3fn> = f
+    let lv: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x * 0.5)).collect();
+    let rv: Vec<f8e4m3> = f
         .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x * 0.5))
-        .collect();
-    let rv: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32((x % 9.0) - 4.0))
+        .map(|x| f8e4m3::from_f32((x % 9.0) - 4.0))
         .collect();
     let l = candle_core::Tensor::new(lv.as_slice(), &dev)
         .unwrap()
@@ -3499,11 +3478,11 @@ fn test_vulkan_cmp_ops_f8e4m3() {
         .reshape(shape.clone())
         .unwrap();
     // Same-dtype scalar (avoids to_dtype).
-    let z_dev = candle_core::Tensor::new(microfloat::f8e4m3fn::from_f32(0.0), &dev)
+    let z_dev = candle_core::Tensor::new(f8e4m3::from_f32(0.0), &dev)
         .unwrap()
         .broadcast_as(shape.clone())
         .unwrap();
-    let z_cpu = candle_core::Tensor::new(microfloat::f8e4m3fn::from_f32(0.0), &cpu)
+    let z_cpu = candle_core::Tensor::new(f8e4m3::from_f32(0.0), &cpu)
         .unwrap()
         .broadcast_as(shape.clone())
         .unwrap();
@@ -3633,10 +3612,7 @@ fn test_vulkan_unary_ops_f8e4m3() {
     let cpu = candle_core::Device::Cpu;
     let shape = candle_core::Shape::from((4, 8));
     let f: Vec<f32> = (-16..16).map(|i| i as f32 * 0.5).collect();
-    let lv: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-        .collect();
+    let lv: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
     let l = candle_core::Tensor::new(lv.as_slice(), &dev)
         .unwrap()
         .reshape(shape.clone())
@@ -3671,16 +3647,8 @@ fn test_vulkan_unary_ops_f8e4m3() {
     let tol = 0.15f32;
     let mut failures = 0usize;
     for (name, g, c) in &cases {
-        let gv: Vec<microfloat::f8e4m3fn> = g
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
-        let cv: Vec<microfloat::f8e4m3fn> = c
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
+        let gv: Vec<f8e4m3> = g.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
+        let cv: Vec<f8e4m3> = c.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
         assert_eq!(gv.len(), cv.len());
         for (i, (a, b)) in gv.iter().zip(cv.iter()).enumerate() {
             if !close(a.to_f32(), b.to_f32(), tol) {
@@ -3734,10 +3702,7 @@ fn test_vulkan_affine_dtype() {
         );
     }
     // f8e4m3
-    let f8v: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-        .collect();
+    let f8v: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
     let g8 = candle_core::Tensor::new(f8v.as_slice(), &dev)
         .unwrap()
         .reshape(shape.clone())
@@ -3750,16 +3715,8 @@ fn test_vulkan_affine_dtype() {
         .unwrap()
         .affine(mul, add)
         .unwrap();
-    let gv8: Vec<microfloat::f8e4m3fn> = g8
-        .flatten_all()
-        .unwrap()
-        .to_vec1::<microfloat::f8e4m3fn>()
-        .unwrap();
-    let cv8: Vec<microfloat::f8e4m3fn> = c8
-        .flatten_all()
-        .unwrap()
-        .to_vec1::<microfloat::f8e4m3fn>()
-        .unwrap();
+    let gv8: Vec<f8e4m3> = g8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
+    let cv8: Vec<f8e4m3> = c8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
     for (i, (a, b)) in gv8.iter().zip(cv8.iter()).enumerate() {
         assert!(
             close(a.to_f32(), b.to_f32(), 0.2),
@@ -3808,10 +3765,7 @@ fn test_vulkan_powf_dtype() {
             );
         }
         // f8e4m3
-        let f8v: Vec<microfloat::f8e4m3fn> = f
-            .iter()
-            .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-            .collect();
+        let f8v: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
         let g8 = candle_core::Tensor::new(f8v.as_slice(), &dev)
             .unwrap()
             .reshape(shape.clone())
@@ -3824,16 +3778,8 @@ fn test_vulkan_powf_dtype() {
             .unwrap()
             .powf(exp)
             .unwrap();
-        let gv8: Vec<microfloat::f8e4m3fn> = g8
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
-        let cv8: Vec<microfloat::f8e4m3fn> = c8
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
+        let gv8: Vec<f8e4m3> = g8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
+        let cv8: Vec<f8e4m3> = c8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
         for (i, (a, b)) in gv8.iter().zip(cv8.iter()).enumerate() {
             assert!(
                 close(a.to_f32(), b.to_f32(), 0.2),
@@ -3883,10 +3829,7 @@ fn test_vulkan_elu_dtype() {
             );
         }
         // f8e4m3
-        let f8v: Vec<microfloat::f8e4m3fn> = f
-            .iter()
-            .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-            .collect();
+        let f8v: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
         let g8 = candle_core::Tensor::new(f8v.as_slice(), &dev)
             .unwrap()
             .reshape(shape.clone())
@@ -3899,16 +3842,8 @@ fn test_vulkan_elu_dtype() {
             .unwrap()
             .elu(alpha)
             .unwrap();
-        let gv8: Vec<microfloat::f8e4m3fn> = g8
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
-        let cv8: Vec<microfloat::f8e4m3fn> = c8
-            .flatten_all()
-            .unwrap()
-            .to_vec1::<microfloat::f8e4m3fn>()
-            .unwrap();
+        let gv8: Vec<f8e4m3> = g8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
+        let cv8: Vec<f8e4m3> = c8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
         for (i, (a, b)) in gv8.iter().zip(cv8.iter()).enumerate() {
             assert!(
                 close(a.to_f32(), b.to_f32(), 0.2),
@@ -3983,23 +3918,10 @@ fn test_vulkan_where_dtype() {
         );
     }
     // f8e4m3
-    let l8: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-        .collect();
-    let r8: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .rev()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x))
-        .collect();
-    let t8: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x + 10.0))
-        .collect();
-    let f8: Vec<microfloat::f8e4m3fn> = f
-        .iter()
-        .map(|x| microfloat::f8e4m3fn::from_f32(*x - 10.0))
-        .collect();
+    let l8: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x)).collect();
+    let r8: Vec<f8e4m3> = f.iter().rev().map(|x| f8e4m3::from_f32(*x)).collect();
+    let t8: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x + 10.0)).collect();
+    let f8: Vec<f8e4m3> = f.iter().map(|x| f8e4m3::from_f32(*x - 10.0)).collect();
     let l8t = candle_core::Tensor::new(l8.as_slice(), &dev)
         .unwrap()
         .reshape(shape.clone())
@@ -4034,16 +3956,8 @@ fn test_vulkan_where_dtype() {
         .unwrap();
     let g8 = l8t.gt(&r8t).unwrap().where_cond(&t8t, &f8t).unwrap();
     let c8 = l8c.gt(&r8c).unwrap().where_cond(&t8c, &f8c).unwrap();
-    let gv8: Vec<microfloat::f8e4m3fn> = g8
-        .flatten_all()
-        .unwrap()
-        .to_vec1::<microfloat::f8e4m3fn>()
-        .unwrap();
-    let cv8: Vec<microfloat::f8e4m3fn> = c8
-        .flatten_all()
-        .unwrap()
-        .to_vec1::<microfloat::f8e4m3fn>()
-        .unwrap();
+    let gv8: Vec<f8e4m3> = g8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
+    let cv8: Vec<f8e4m3> = c8.flatten_all().unwrap().to_vec1::<f8e4m3>().unwrap();
     for (i, (a, b)) in gv8.iter().zip(cv8.iter()).enumerate() {
         assert_eq!(
             a.to_f32(),

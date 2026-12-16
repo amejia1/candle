@@ -120,18 +120,10 @@ fn sub_byte_storage_bytes(tensor: &Tensor, dtype: DType) -> Result<Vec<u8>> {
     };
     let cpu = cpu.to_cpu_storage()?;
     let bytes = match (dtype, &cpu) {
-        (DType::F6E2M3, candle_core::CpuStorage::F6E2M3(data)) => {
-            data.iter().map(|v| v.to_bits()).collect()
-        }
-        (DType::F6E3M2, candle_core::CpuStorage::F6E3M2(data)) => {
-            data.iter().map(|v| v.to_bits()).collect()
-        }
-        (DType::F4, candle_core::CpuStorage::F4(data)) => {
-            data.iter().map(|v| v.to_bits()).collect()
-        }
-        (DType::F8E8M0, candle_core::CpuStorage::F8E8M0(data)) => {
-            data.iter().map(|v| v.to_bits()).collect()
-        }
+        (DType::F6E2M3, candle_core::CpuStorage::F6E2M3(data))
+        | (DType::F6E3M2, candle_core::CpuStorage::F6E3M2(data))
+        | (DType::F4, candle_core::CpuStorage::F4(data))
+        | (DType::F8E8M0, candle_core::CpuStorage::F8E8M0(data)) => data.clone(),
         _ => candle_core::bail!("unexpected storage for {dtype:?}"),
     };
     Ok(bytes)

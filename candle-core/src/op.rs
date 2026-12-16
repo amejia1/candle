@@ -2,8 +2,8 @@
 //!
 #![allow(clippy::redundant_closure_call)]
 use crate::Tensor;
+use float8::F8E4M3 as f8e4m3;
 use half::{bf16, f16};
-use microfloat::f8e4m3fn as f8e4m3;
 use num_traits::float::Float;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -659,7 +659,14 @@ impl UnaryOpT for Gelu {
     }
     #[inline(always)]
     fn f8e4m3(v: f8e4m3) -> f8e4m3 {
-        f8e4m3::from_f32(Self::f32(v.to_f32()))
+        f8e4m3::from_f32(0.5)
+            * v
+            * (f8e4m3::ONE
+                + f8e4m3::tanh(
+                    f8e4m3::from_f32(SQRT_TWO_OVER_PI_F32)
+                        * v
+                        * (f8e4m3::ONE + f8e4m3::from_f32(0.044715) * v * v),
+                ))
     }
     const KERNEL: &'static str = "ugelu";
 
@@ -778,7 +785,7 @@ impl UnaryOpT for Silu {
     }
     #[inline(always)]
     fn f8e4m3(v: f8e4m3) -> f8e4m3 {
-        f8e4m3::from_f32(Self::f32(v.to_f32()))
+        v / (f8e4m3::ONE + (-v).exp())
     }
     const KERNEL: &'static str = "usilu";
 
@@ -987,7 +994,7 @@ impl UnaryOpT for Round {
     }
     #[inline(always)]
     fn f8e4m3(v: f8e4m3) -> f8e4m3 {
-        v.round_ties_even()
+        v.round()
     }
 }
 

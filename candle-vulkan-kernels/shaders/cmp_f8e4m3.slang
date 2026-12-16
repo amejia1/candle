@@ -3,8 +3,8 @@
 // otherwise), matching the CPU backend. Both operands are decoded to float and
 // compared with IEEE semantics (NaN comparisons are false, except `ne`).
 //
-// f8e4m3 is the microfloat `f8e4m3` format: 1 sign, 4 exponent (bias 7),
-// 3 mantissa bits, IEEE-style NaN and infinity, max finite 240.
+// f8e4m3 is the OCP E4M3FN format used by float8::F8E4M3: 1 sign,
+// 4 exponent (bias 7), 3 mantissa bits, outer NaNs 0x7f/0xff, max finite 448.
 //
 // Params layout: [0]=total, [1]=lhs_ndim, [2]=rhs_ndim,
 //                [3..7]=lhs dims, [7..11]=rhs dims.

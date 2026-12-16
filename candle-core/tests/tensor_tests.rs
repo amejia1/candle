@@ -1,5 +1,5 @@
 use candle_core::{test_device, test_utils, DType, Device, IndexOp, Result, Tensor, D};
-use microfloat::f8e4m3fn as f8e4m3;
+use float8::F8E4M3 as f8e4m3;
 
 fn zeros(device: &Device) -> Result<()> {
     let tensor = Tensor::zeros((5, 2), DType::F32, device)?;

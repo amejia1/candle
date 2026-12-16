@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Threads per workgroup in `fill_f4.slang` (its `numthreads` is 256).
 const WORKGROUP_SIZE: usize = 256;
 /// Fills the first `total` elements of `out` with distinct f4 values. `out`
-/// must be a one-byte-per-element storage buffer (e.g. microfloat::f4).
+/// must be a one-byte-per-element storage buffer (e.g. `u8`).
 pub fn call_test_fill_f4<T>(
     cbb: &mut CommandRecorder<'_>,
     kernels: &AshKernels,

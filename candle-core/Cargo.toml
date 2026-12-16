@@ -21,10 +21,9 @@ objc2-metal = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true }
 cudarc = { workspace = true, optional = true }
 cutile = { workspace = true, optional = true }
-float8 = { workspace = true, optional = true }
+float8 = { workspace = true }
 gemm = { workspace = true }
 half = { workspace = true, features = ["zerocopy"] }
-microfloat = { workspace = true }
 intel-mkl-src = { workspace = true, optional = true }
 libc = { workspace = true }
 libm = { workspace = true }
@@ -47,7 +46,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 half = { workspace = true }
-microfloat = { workspace = true }
 candle-vulkan-kernels = { workspace = true }
 clap = { workspace = true }
 criterion = { workspace = true }
@@ -55,7 +53,7 @@ tracing-subscriber = { workspace = true }
 
 [features]
 default = []
-cuda = ["cudarc", "dep:candle-kernels", "dep:float8"]
+cuda = ["cudarc", "dep:candle-kernels"]
 cutile = ["cuda", "dep:cutile"]
 cudnn = ["cuda", "cudarc/cudnn"]
 nccl = ["cuda", "cudarc/nccl"]

@@ -44,12 +44,6 @@ impl<T: DeviceRepr> SlicePtrOrNull<T> {
     }
 }
 
-fn cuda_f8_ref(v: &microfloat::f8e4m3fn) -> &float8::F8E4M3 {
-    // SAFETY: both types are #[repr(transparent)] over u8 and interpret all
-    // 256 bit patterns identically.
-    unsafe { &*(v as *const microfloat::f8e4m3fn as *const float8::F8E4M3) }
-}
-
 impl crate::scalar::Scalar {
     pub fn builder_arg<'a, 'b: 'a>(&'b self, builder: &mut cudarc::driver::LaunchArgs<'a>) {
         use crate::scalar::Scalar;
@@ -63,7 +57,7 @@ impl crate::scalar::Scalar {
             Scalar::F64(v) => builder.arg(v),
             Scalar::F16(v) => builder.arg(v),
             Scalar::BF16(v) => builder.arg(v),
-            Scalar::F8E4M3(v) => builder.arg(cuda_f8_ref(v)),
+            Scalar::F8E4M3(v) => builder.arg(v),
         };
     }
 }
@@ -1818,10 +1812,6 @@ impl BackendStorage for CudaStorage {
             }
             CudaStorageSlice::F8E4M3(slice) => {
                 let cpu_storage = slice.stream().clone_dtoh(slice).w()?;
-                let cpu_storage = cpu_storage
-                    .into_iter()
-                    .map(|v| microfloat::f8e4m3fn::from_bits(v.to_bits()))
-                    .collect();
                 Ok(CpuStorage::F8E4M3(cpu_storage))
             }
             CudaStorageSlice::F4(_)

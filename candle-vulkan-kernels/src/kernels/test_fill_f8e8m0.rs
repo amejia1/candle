@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Threads per workgroup in `fill_f8e8m0.slang` (its `numthreads` is 256).
 const WORKGROUP_SIZE: usize = 256;
 /// Fills the first `total` elements of `out` with distinct f8e8m0 values. `out`
-/// must be a one-byte-per-element storage buffer (e.g. microfloat::f8e8m0).
+/// must be a one-byte-per-element storage buffer (e.g. `u8`).
 pub fn call_test_fill_f8e8m0<T>(
     cbb: &mut CommandRecorder<'_>,
     kernels: &AshKernels,

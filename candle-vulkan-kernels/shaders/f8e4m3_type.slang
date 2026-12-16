@@ -5,17 +5,16 @@
 // `FP8` is the native Slang `FloatE4M3` type, stored directly in
 // `StructuredBuffer<FloatE4M3>` / `RWStructuredBuffer<FloatE4M3>`. The
 // 8-bit in-memory layout of `FloatE4M3` is exactly the
-// `microfloat::f8e4m3fn` (OCP E4M3FN, `float8::F8E4M3`) bit pattern, so
-// the encode/decode below convert through the raw 8-bit pattern with
-// `bit_cast` — the same microfloat crate algorithms the CPU backend
-// uses, bit for bit.
+// `float8::F8E4M3` (OCP E4M3FN) bit pattern, so the encode/decode
+// below convert through the raw 8-bit pattern with `bit_cast` — the
+// same `float8::F8E4M3` algorithms the CPU backend uses, bit for bit.
 //
 // Otherwise (the default) `FP8` is the 8-bit bit pattern (`uint8_t`)
 // and the same encode/decode functions apply to it directly.
 //
-// Format (f8e4m3fn): 1 sign, 4 exponent (bias 7), 3 mantissa bits,
-// finite-only with signed outer NaNs (0x7f / 0xff), max finite 448,
-// overflow -> NaN.
+// Format (float8::F8E4M3, OCP E4M3FN): 1 sign, 4 exponent (bias 7),
+// 3 mantissa bits, finite-only with outer NaNs 0x7f / 0xff, max finite
+// 448; saturating conversions clamp overflow and infinities to ±448.
 module f8e4m3_type;
 
 #if defined(FP8_NATIVE)
@@ -24,7 +23,7 @@ module f8e4m3_type;
     public typealias FP8 = uint8_t;
 #endif
 
-// 2^e as float (microfloat exp2i), e in the f32-representable range.
+// 2^e as float, e in the f32-representable range.
 float f8e4m3_f2i(int e)
 {
     if (e < -149) { return 0.0f; }
@@ -33,7 +32,7 @@ float f8e4m3_f2i(int e)
     return bit_cast<float>(1u << uint(e + 149));
 }
 
-// Round-to-nearest-even right shift (microfloat round_right_shift).
+// Round-to-nearest-even right shift.
 uint f8e4m3_rrs(uint64_t value, int shift)
 {
     if (shift >= 64) { return 0u; }
@@ -45,7 +44,7 @@ uint f8e4m3_rrs(uint64_t value, int shift)
     return q;
 }
 
-// Round value * 2^scale_exp to the nearest integer (microfloat round_to_integer).
+// Round value * 2^scale_exp to the nearest integer.
 uint64_t f8e4m3_rti(float value, int scale_exp)
 {
     uint bits = bit_cast<uint>(value);
@@ -60,7 +59,7 @@ uint64_t f8e4m3_rti(float value, int scale_exp)
     return (uint64_t)f8e4m3_rrs(sig, -shift);
 }
 
-// floor(log2(v)) for positive finite v (microfloat floor_log2_f32).
+// floor(log2(v)) for positive finite v.
 int f8e4m3_fl2(float v)
 {
     uint bits = bit_cast<uint>(v) & 0x7fff_ffffu;
@@ -69,7 +68,7 @@ int f8e4m3_fl2(float v)
     return exp - 127;
 }
 
-// f8e4m3fn bit pattern -> float (microfloat decode_f32, bias 7, e4m3fn).
+// f8e4m3 bit pattern -> float (bias 7, E4M3FN).
 public float f8e4m3_decode_bits(uint8_t bits)
 {
     uint b = (uint)bits;
@@ -77,7 +76,7 @@ public float f8e4m3_decode_bits(uint8_t bits)
     uint mag = b & 0x7fu;
     if (mag == 0x7fu)
     {
-        return bit_cast<float>(neg ? 0xffc00000u : 0x7fc00000u);
+        return bit_cast<float>(0x7fc00000u);
     }
     float sign = neg ? -1.0f : 1.0f;
     if (mag == 0u) { return (sign < 0.0f) ? -0.0f : 0.0f; }
@@ -88,17 +87,17 @@ public float f8e4m3_decode_bits(uint8_t bits)
     return sign * significand * scale;
 }
 
-// float -> f8e4m3fn bit pattern (microfloat encode_f32, bias 7, e4m3fn).
+// float -> f8e4m3 bit pattern (bias 7, E4M3FN; saturating overflow).
 public uint8_t f8e4m3_encode_bits(float v)
 {
     uint x = bit_cast<uint>(v);
     uint mag = x & 0x7fff_ffffu;
     bool neg = (x & 0x80000000u) != 0u;
     if (mag > 0x7f800000u) { return (uint8_t)(neg ? 0xffu : 0x7fu); }
-    if (mag == 0x7f800000u) { return (uint8_t)(neg ? 0xffu : 0x7fu); }
+    if (mag == 0x7f800000u) { return (uint8_t)(neg ? 0xfeu : 0x7eu); }
     float abs = bit_cast<float>(mag);
     if (abs == 0.0f) { return (uint8_t)(neg ? 0x80u : 0x00u); }
-    if (abs >= 464.0f) { return (uint8_t)(neg ? 0xffu : 0x7fu); }
+    if (abs >= 464.0f) { return (uint8_t)(neg ? 0xfeu : 0x7eu); }
     int exp = f8e4m3_fl2(abs);
     uint bits;
     if (exp < -6)

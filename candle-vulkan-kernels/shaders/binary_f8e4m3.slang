@@ -1,11 +1,11 @@
 // Broadcast f8e4m3 binary ops (add/sub/mul/div/maximum/minimum).
 //
-// f8e4m3 (candle's F8E4M3) is the microfloat `f8e4m3` format: 1 sign, 4
-// exponent (bias 7), 3 mantissa bits, IEEE-style NaN and infinity, max finite
-// 240, overflow -> infinity. It is stored as its 8-bit bit pattern (uint8_t).
-// Add/Sub/Mul/Div decode both operands to float, compute in float, and encode
-// the result back, matching the microfloat crate:
-//   from_f32(to_f32(a) OP to_f32(b))
+// f8e4m3 (candle's F8E4M3) is the OCP E4M3FN format used by float8::F8E4M3:
+// 1 sign, 4 exponent (bias 7), 3 mantissa bits, outer NaNs 0x7f/0xff, max
+// finite 448, saturating overflow. It is stored as its 8-bit bit pattern
+// (uint8_t). Add/Sub/Mul/Div decode both operands to float, compute in float,
+// and encode the result back, matching the float8 crate:
+//   F8E4M3::from_f32(a.to_f32() OP b.to_f32())
 // Maximum/Minimum compare the decoded floats and write back the *original* bit
 // pattern of the winner (|v1 < v2 { v2 } else { v1 }), matching candle's CPU.
 //
