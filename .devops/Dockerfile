@@ -1,21 +1,26 @@
-# Vulkan development container for candle.
+# Candle development container for Vulkan and CUDA.
 #
-# Base image: ubuntu:latest (26.04 "resolute" at the time of writing).
+# Base image: ubuntu 26.04 LTS ("resolute") with the CUDA 13.5.1 development
+# toolkit (docker.io/nvidia/cuda:13.5.1-devel-ubuntu26.04). The CUDA base matches the
+# Ubuntu 26.04 release used by ubuntu:latest and provides nvcc, CUDA headers
+# and development libraries for building candle with `--features cuda`.
 #
-# Note on the Vulkan toolchain: LunarG's Ubuntu APT repository
-# (packages.lunarg.com/vulkan/ubuntu) is no longer available (its URLs
-# return 404), so this image uses Ubuntu's own packages, which provide
-# everything needed to build and run candle with the Vulkan backend:
-#   - libvulkan-dev:           Vulkan loader (installs libvulkan1) and
-#                              development headers
-#   - vulkan-tools:            vulkaninfo and friends
-#   - mesa-vulkan-drivers:     Mesa Vulkan ICD drivers (AMD, Intel,
-#                              llvmpipe software; no NVIDIA)
-#   - vulkan-validationlayers: validation layers (incl. the printf layer)
-#   - libegl1, libgl1, libglx0, libxext6: GL/X11 runtime libraries needed
-#                              to load the proprietary NVIDIA Vulkan ICD
-#                              (libGLX_nvidia.so) when the host injects it
-#                              through nvidia-container-toolkit / CDI
+# This image supports both Candle GPU backends:
+#   - Vulkan: loader, tools, Mesa ICDs (AMD, Intel, llvmpipe), validation
+#     layers, plus GL/X11 runtime libs needed by the NVIDIA Vulkan ICD. On an
+#     NVIDIA host, nvidia-container-toolkit/CDI injects the host NVIDIA driver
+#     libraries and Vulkan ICD into the container; on AMD/Intel hosts the Mesa
+#     ICDs are used.
+#   - CUDA: the CUDA 13.5.1 development toolkit is in the image (nvcc, CUDART,
+#     cuBLAS/cuBLASLt, cuRAND, NVRTC, driver stubs). The NVIDIA kernel driver
+#     and libcuda.so are provided by the host at runtime via
+#     nvidia-container-toolkit/CDI (`--gpus all`), so running CUDA code requires
+#     an NVIDIA host.
+#
+# CUDARC_CUDA_VERSION=13040 is set because the workspace's cudarc 0.19.10
+# only knows CUDA toolkits through 13.4; CUDA 13.5 is ABI-compatible with the
+# cuda/cublas/cublasLt/curand/nvrtc libraries cudarc links. Remove it when
+# cudarc supports CUDA 13.5.
 #
 # The Slang shader compiler (slangc) is not preinstalled: candle's
 # `candle-vulkan-kernels` crate builds it from source as part of the cargo
@@ -26,12 +31,12 @@
 # profiling tools from source, and only the resulting binaries are copied
 # into the final image, so the toolchains and build trees do not bloat it.
 #
-# Build with .devops/build-vulkan-dev.sh, run with .devops/run-vulkan-dev.sh.
+# Build with .devops/build-dev.sh, run with .devops/run-dev.sh.
 
 # ---------------------------------------------------------------------------
 # Stage 1: builder. Compiles everything that is built from source.
 # ---------------------------------------------------------------------------
-FROM ubuntu:latest AS builder
+FROM docker.io/nvidia/cuda:13.5.1-devel-ubuntu26.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -74,14 +79,30 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 RUN cargo install --root /usr/local/cargo-tools flamegraph samply hyperfine
 
 # ---------------------------------------------------------------------------
-# Stage 2: final image. Runtime dependencies + Rust, plus the binaries built
-# in stage 1.
+# Stage 2: final image. Runtime dependencies + Rust + CUDA toolkit, plus the
+# binaries built in stage 1.
 # ---------------------------------------------------------------------------
-FROM ubuntu:latest
+FROM docker.io/nvidia/cuda:13.5.1-devel-ubuntu26.04
+
+LABEL org.opencontainers.image.title="candle-dev" \
+      org.opencontainers.image.description="Candle development container (Vulkan and CUDA)"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# 1. Core build tools.
+# CUDA environment: expose the toolkit on PATH and provide CUDA_HOME/CUDA_PATH
+# for cudarc and cudaforge. CUDARC_CUDA_VERSION=13040 works around cudarc
+# 0.19.10 not recognizing CUDA 13.5 yet (13.4 is ABI-compatible for the libs
+# it links); see the header comment.
+ENV CUDA_HOME=/usr/local/cuda \
+    CUDA_PATH=/usr/local/cuda \
+    CUDARC_CUDA_VERSION=13040 \
+    PATH=/usr/local/cuda/bin:${PATH}
+RUN printf '%s\n' /usr/local/cuda/lib64 > /etc/ld.so.conf.d/cuda.conf && ldconfig
+
+# 1. Core build tools and the CUDA development components needed by Candle's
+# CUDA backend. The base image already provides the CUDA 13.5.1 development
+# toolkit; these packages are listed explicitly so the image does not depend
+# on the exact contents of the base tag.
 # The -dev packages are used instead of the versioned runtime libraries
 # (libncurses-dev pulls in the libtinfo6 runtime, libxml2-dev pulls in
 # libxml2-16 on 26.04) so the image does not depend on the exact
@@ -97,6 +118,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     libncurses-dev \
     libxml2-dev \
+    cuda-nvcc-13-5 \
+    cuda-cudart-dev-13-5 \
+    cuda-nvrtc-dev-13-5 \
+    cuda-driver-dev-13-5 \
+    libcublas-dev-13-5 \
+    libcurand-dev-13-5 \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Vulkan loader, tools, Mesa ICD drivers (AMD, Intel, software), and
@@ -125,7 +152,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gdb \
     && rm -rf /var/lib/apt/lists/*
 
-# 4. Rust toolchain (needed to build candle inside the container).
+# 4. Rust toolchain (needed to build candle with the Vulkan or CUDA backend
+# inside the container).
 # The rustup installer adds the current stable; the build then switches the
 # default to a pinned toolchain matching the host development machine, so
 # the container's lint behavior (and the zero-warnings battery gate)
@@ -133,7 +161,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG RUST_VERSION=1.100.0
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:$PATH
+    PATH=/usr/local/cargo/bin:${PATH}
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
     && rustup toolchain install "${RUST_VERSION}" --default \
     && rustup toolchain uninstall stable
@@ -141,6 +169,13 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
 # 5. Copy the source-built artifacts from the builder stage.
 COPY --from=builder /usr/local/bin/vkpeak /usr/local/bin/
 COPY --from=builder /usr/local/cargo-tools/bin/ /usr/local/bin/
+
+# Marker for anyone inspecting the container.
+RUN printf '%s\n' \
+    'candle-dev: Candle development container (Vulkan and CUDA).' \
+    'Vulkan: loader/Mesa ICDs in image; on NVIDIA hosts the host driver and NVIDIA Vulkan ICD are injected via nvidia-container-toolkit/CDI.' \
+    'CUDA: CUDA 13.5.1 toolkit in image; the NVIDIA driver/libcuda and GPU devices are provided by the host via nvidia-container-toolkit/CDI (--gpus all).' \
+    > /etc/candle-container-role
 
 WORKDIR /mnt/workspace
 CMD ["/bin/bash"]

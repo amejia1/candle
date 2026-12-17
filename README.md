@@ -426,26 +426,30 @@ work the same way.
 ### Development container
 
 A container with the full toolchain (Rust, the Vulkan loader and Mesa drivers,
-plus debugging and profiling tools) is provided under `.devops/`. The Slang
-shader compiler is not preinstalled in the image; it is built from source as
-part of the cargo build (via the `shader-slang-dev` build dependency). Build
-the image with:
+the CUDA 13.5.1 development toolkit, plus debugging and profiling tools) is
+provided under `.devops/`. It supports both the Vulkan and CUDA backends; CUDA
+execution requires an NVIDIA GPU exposed through nvidia-container-toolkit/CDI
+(`--gpus all`), while Vulkan also works on Mesa/AMD/Intel and CPU-only hosts.
+The Slang shader compiler is not preinstalled in the image; it is built from
+source as part of the cargo build (via the `shader-slang-dev` build
+dependency). Build the image from `.devops/Dockerfile` with:
 
 ```sh
-.devops/build-vulkan-dev.sh
+.devops/build-dev.sh
 ```
 
 and run it (mounting the checkout at `/mnt/workspace` and passing the host GPU
 through) with:
 
 ```sh
-.devops/run-vulkan-dev.sh
+.devops/run-dev.sh
 ```
 
-or run a command inside it:
+or run a command inside it, for either backend:
 
 ```sh
-.devops/run-vulkan-dev.sh -- cargo test --features vulkan --workspace --no-fail-fast
+.devops/run-dev.sh -- cargo test --features vulkan --workspace --no-fail-fast
+.devops/run-dev.sh -- cargo test --features cuda -p candle-core --test tensor_tests zeros_gpu
 ```
 
 See [`.devops/README.md`](./.devops/README.md) for the full details.
