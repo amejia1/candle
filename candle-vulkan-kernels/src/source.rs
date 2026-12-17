@@ -22,6 +22,12 @@ const GEMM_Q4_1_COOPMAT_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q4_1_coopmat.spv"));
 const GEMM_Q5_0_COOPMAT_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q5_0_coopmat.spv"));
+const GEMM_Q4K_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q4k_coopmat.spv"));
+const GEMM_Q5K_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q5k_coopmat.spv"));
+const GEMM_Q6K_COOPMAT_SPV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/gemm_q6k_coopmat.spv"));
 const GEMM_FP8_COOPMAT_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/gemm_fp8_coopmat.spv"));
 const GEMM_COOPMAT_WG_F16_SPV: &[u8] =
@@ -508,6 +514,9 @@ pub enum Source {
     GemmQ4_1CoopMat,
     GemmQ5_0CoopMat,
     GemmQ8_0CoopMat,
+    GemmQ4kCoopMat,
+    GemmQ5kCoopMat,
+    GemmQ6kCoopMat,
     GemmFp8CoopMat,
     GemmCoopMatWgF16,
     GemmCoopMatWgBf16,
@@ -1277,6 +1286,9 @@ impl Source {
             | KernelName::GemmQ4_1CoopMat
             | KernelName::GemmQ5_0CoopMat
             | KernelName::GemmQ8_0CoopMat
+            | KernelName::GemmQ4kCoopMat
+            | KernelName::GemmQ5kCoopMat
+            | KernelName::GemmQ6kCoopMat
             | KernelName::GemmCoopMatWgF16
             | KernelName::GemmCoopMatWgBf16
             | KernelName::AffineCoopMatWgF16
@@ -1331,6 +1343,9 @@ impl Source {
             Self::GemmQ4_1CoopMat => GEMM_Q4_1_COOPMAT_SPV,
             Self::GemmQ5_0CoopMat => GEMM_Q5_0_COOPMAT_SPV,
             Self::GemmQ8_0CoopMat => GEMM_Q8_0_COOPMAT_SPV,
+            Self::GemmQ4kCoopMat => GEMM_Q4K_COOPMAT_SPV,
+            Self::GemmQ5kCoopMat => GEMM_Q5K_COOPMAT_SPV,
+            Self::GemmQ6kCoopMat => GEMM_Q6K_COOPMAT_SPV,
             Self::GemmFp8CoopMat => GEMM_FP8_COOPMAT_SPV,
             Self::GemmCoopMatWgF16 => GEMM_COOPMAT_WG_F16_SPV,
             Self::GemmCoopMatWgBf16 => GEMM_COOPMAT_WG_BF16_SPV,
@@ -1678,6 +1693,9 @@ impl AsRef<str> for Source {
             Self::GemmQ4_1CoopMat => "gemm_q4_1_coopmat",
             Self::GemmQ5_0CoopMat => "gemm_q5_0_coopmat",
             Self::GemmQ8_0CoopMat => "gemm_q8_0_coopmat",
+            Self::GemmQ4kCoopMat => "gemm_q4k_coopmat",
+            Self::GemmQ5kCoopMat => "gemm_q5k_coopmat",
+            Self::GemmQ6kCoopMat => "gemm_q6k_coopmat",
             Self::GemmFp8CoopMat => "gemm_fp8_coopmat",
             Self::GemmCoopMatWgF16 => "gemm_coopmat_wg_f16",
             Self::GemmCoopMatWgBf16 => "gemm_coopmat_wg_bf16",

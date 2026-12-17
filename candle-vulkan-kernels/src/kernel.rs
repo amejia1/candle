@@ -23,6 +23,9 @@ pub enum KernelName {
     GemmQ4_1CoopMat,
     GemmQ5_0CoopMat,
     GemmQ8_0CoopMat,
+    GemmQ4kCoopMat,
+    GemmQ5kCoopMat,
+    GemmQ6kCoopMat,
     GemmFp8CoopMat,
     GemmCoopMatWgF16,
     GemmCoopMatWgBf16,
@@ -560,6 +563,9 @@ impl AsRef<str> for KernelName {
             Self::GemmQ4_1CoopMat => "main",
             Self::GemmQ5_0CoopMat => "main",
             Self::GemmQ8_0CoopMat => "main",
+            Self::GemmQ4kCoopMat => "main",
+            Self::GemmQ5kCoopMat => "main",
+            Self::GemmQ6kCoopMat => "main",
             Self::GemmFp8CoopMat => "main",
             Self::GemmCoopMatWgF16 => "main",
             Self::GemmCoopMatWgBf16 => "main",
@@ -1378,6 +1384,9 @@ pub(crate) fn descriptor_bindings(name: KernelName) -> u32 {
         | KernelName::GemmQ4_1CoopMat
         | KernelName::GemmQ5_0CoopMat
         | KernelName::GemmQ8_0CoopMat
+        | KernelName::GemmQ4kCoopMat
+        | KernelName::GemmQ5kCoopMat
+        | KernelName::GemmQ6kCoopMat
         | KernelName::GemmFp8CoopMat => 3,
         // fused quant gemm: lhs/w/out (params are push constants).
         KernelName::FusedQ40GemmF32

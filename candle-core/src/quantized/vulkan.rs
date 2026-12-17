@@ -397,15 +397,16 @@ impl QVulkanStorage {
             && k.is_multiple_of(32)
             && self.device.supports_dp4a();
         let quant_coopmat = match self.dtype {
-            GgmlDType::Q4_0 | GgmlDType::Q8_0 => true,
+            GgmlDType::Q4_0 | GgmlDType::Q8_0 => k.is_multiple_of(32),
             // Q4_1's min term and Q5_0's high-bit decode lose to the
             // fused kernel on large matrices.
-            GgmlDType::Q4_1 | GgmlDType::Q5_0 => m_total * n * k <= 1_500_000_000,
+            GgmlDType::Q4_1 | GgmlDType::Q5_0 => {
+                k.is_multiple_of(32) && m_total * n * k <= 1_500_000_000
+            }
+            GgmlDType::Q4K | GgmlDType::Q5K | GgmlDType::Q6K => k.is_multiple_of(256),
             _ => false,
         } && m_total > 1
-            && m_total.is_multiple_of(16)
             && n.is_multiple_of(16)
-            && k.is_multiple_of(32)
             && self.device.coopmat_block_loads()
             && self.device.coopmat_conversions()
             // The block-load path decodes weights to f16 and converts the
@@ -424,6 +425,9 @@ impl QVulkanStorage {
                 GgmlDType::Q4_1 => (Source::GemmQ4_1CoopMat, KernelName::GemmQ4_1CoopMat),
                 GgmlDType::Q5_0 => (Source::GemmQ5_0CoopMat, KernelName::GemmQ5_0CoopMat),
                 GgmlDType::Q8_0 => (Source::GemmQ8_0CoopMat, KernelName::GemmQ8_0CoopMat),
+                GgmlDType::Q4K => (Source::GemmQ4kCoopMat, KernelName::GemmQ4kCoopMat),
+                GgmlDType::Q5K => (Source::GemmQ5kCoopMat, KernelName::GemmQ5kCoopMat),
+                GgmlDType::Q6K => (Source::GemmQ6kCoopMat, KernelName::GemmQ6kCoopMat),
                 _ => unreachable!("quant coopmat dtype checked above"),
             };
             self.fused_quant_coopmat_gemm(&lhs_f16, lhs_f16_offset, m_total, n, k, source, name)?
@@ -517,9 +521,11 @@ impl QVulkanStorage {
     }
 
     /// Quantized prefill GEMM using VK_NV_cooperative_matrix2 block loads:
-    /// the raw Q4_0/Q4_1/Q5_0/Q8_0 blocks are decoded in-register by the
-    /// cooperative-matrix load, so the weights are never materialized as
-    /// f16/f32.
+    /// the raw Q4_0/Q4_1/Q5_0/Q8_0/Q4K/Q5K/Q6K blocks are decoded
+    /// in-register by the cooperative-matrix load, so the weights are never
+    /// materialized as f16/f32. The output is allocated with rows padded to
+    /// a multiple of 16 (the cooperative-matrix tile height) and truncated
+    /// to the logical `m * n` elements after the dispatch.
     #[allow(clippy::too_many_arguments)]
     fn fused_quant_coopmat_gemm(
         &self,
@@ -537,7 +543,8 @@ impl QVulkanStorage {
                 .slice(lhs_offset as u64..(lhs_offset + m * k) as u64),
             _ => crate::bail!("quant coopmat gemm: lhs must be f16"),
         };
-        let out = VulkanStorage::new(&self.device, m * n, DType::F16)?;
+        let m_pad = m.div_ceil(16) * 16;
+        let out = VulkanStorage::new(&self.device, m_pad * n, DType::F16)?;
         let dst = match out.buffer() {
             crate::vulkan_backend::VulkanStorageBuffer::F16(b) => b.clone(),
             _ => crate::bail!("quant coopmat gemm: out was created as F16"),
@@ -560,7 +567,7 @@ impl QVulkanStorage {
             )
             .map_err(|e| e.to_string())
         })?;
-        Ok(out)
+        Ok(out.truncated(m * n))
     }
 
     /// DP4A Q8_0 decode GEMM: quantizes the single-row f32 lhs to i8

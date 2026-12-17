@@ -59,11 +59,13 @@ void main_gemm(
         return;
     }
 
+    linalg.TensorLayout<2, linalg.CoopMatClampMode.ClampToEdge> tlAb;
+    let tlA = tlAb.Dimension(m, k).Stride(k, 1);
     linalg.TensorLayout<2, linalg.CoopMatClampMode.Undefined> tl;
-    let tlA = tl.Dimension(m, k).Stride(k, 1);
     // Q4_1: 20 bytes (10 uint16) per 32 values.
     let tlW = tl.Dimension(n, k).Stride((k / 32u) * 10u, 10);
-    let tlC = tl.Dimension(m, n).Stride(n, 1);
+    uint m_pad = ((m + 15u) / 16u) * 16u;
+    let tlC = tl.Dimension(m_pad, n).Stride(n, 1);
     linalg.TensorView<2, false, 1, 0> tvW;
 
     MatC_t matC;
@@ -82,5 +84,5 @@ void main_gemm(
             MemoryScope.Subgroup, 16, 16, 16>(matA1, matB1, matC);
     }
     MatOut_t matOut = MatOut_t(matC);
-    matOut.Store(g_Out, batch * m * n, tlC.Slice(row, 16, col, 16));
+    matOut.Store(g_Out, batch * m_pad * n, tlC.Slice(row, 16, col, 16));
 }

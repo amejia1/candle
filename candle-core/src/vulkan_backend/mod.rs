@@ -353,6 +353,28 @@ impl VulkanStorageBuffer {
             Self::F8E8M0(b) => b.as_u8(),
         }
     }
+
+    /// A view over the same buffer restricted to the first `elem_count`
+    /// elements.
+    fn truncated(&self, elem_count: usize) -> Self {
+        let end = elem_count as u64;
+        match self {
+            Self::U8(b) => Self::U8(b.slice(0..end)),
+            Self::U32(b) => Self::U32(b.slice(0..end)),
+            Self::I16(b) => Self::I16(b.slice(0..end)),
+            Self::I32(b) => Self::I32(b.slice(0..end)),
+            Self::I64(b) => Self::I64(b.slice(0..end)),
+            Self::BF16(b) => Self::BF16(b.slice(0..end)),
+            Self::F16(b) => Self::F16(b.slice(0..end)),
+            Self::F32(b) => Self::F32(b.slice(0..end)),
+            Self::F64(b) => Self::F64(b.slice(0..end)),
+            Self::F8E4M3(b) => Self::F8E4M3(b.slice(0..end)),
+            Self::F6E2M3(b) => Self::F6E2M3(b.slice(0..end)),
+            Self::F6E3M2(b) => Self::F6E3M2(b.slice(0..end)),
+            Self::F4(b) => Self::F4(b.slice(0..end)),
+            Self::F8E8M0(b) => Self::F8E8M0(b.slice(0..end)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -429,6 +451,18 @@ impl VulkanStorage {
             device: device.clone(),
             dtype,
         })
+    }
+
+    /// Returns a storage view over the same buffer restricted to the first
+    /// `elem_count` elements.
+    pub(crate) fn truncated(&self, elem_count: usize) -> Self {
+        let buffer = self.buffer.truncated(elem_count);
+        self.device.buffer_instance_add(&buffer.buffer());
+        Self {
+            buffer,
+            device: self.device.clone(),
+            dtype: self.dtype,
+        }
     }
 
     /// Zero-fills this storage on the GPU (every byte set to 0).

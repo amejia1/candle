@@ -1859,6 +1859,53 @@ fn qmatmul_cpu_rejects_undersized_dst() {
 
 // Timing harness for the CPU quantized matmul prefill path, not a correctness test. Run with:
 // cargo test -p candle-core --release --test quantized_tests -- --ignored --nocapture bench_qmatmul_prefill_cpu
+#[cfg(feature = "vulkan")]
+#[test]
+fn quantized_matmul_f16_coopmat_vulkan() -> Result<()> {
+    let gpu_id: usize = std::env::var("CANDLE_VULKAN_TEST_GPU")
+        .map(|value| value.parse().unwrap())
+        .unwrap_or_default();
+    let device = Device::new_vulkan(gpu_id)?;
+    let (n, k) = (48usize, 512usize);
+    let rhs_vals: Vec<f32> = (0..n * k)
+        .map(|i| ((i as u64 * 37 % 101) as f32 / 50.0) - 1.0)
+        .collect();
+    let rhs = Tensor::from_slice(&rhs_vals, (n, k), &device)?;
+    for dtype in [
+        GgmlDType::Q4_0,
+        GgmlDType::Q8_0,
+        GgmlDType::Q4K,
+        GgmlDType::Q5K,
+        GgmlDType::Q6K,
+    ] {
+        let qtensor = quantized::QTensor::quantize(&rhs, dtype)?;
+        let matmul = quantized::QMatMul::from_qtensor(qtensor)?;
+        for m in [17usize, 32, 5] {
+            let lhs_vals: Vec<f32> = (0..m * k)
+                .map(|i| ((i as u64 * 53 % 97) as f32 / 48.0) - 1.0)
+                .collect();
+            let lhs_f32 = Tensor::from_slice(&lhs_vals, (m, k), &device)?;
+            let lhs_f16 = lhs_f32.to_dtype(DType::F16)?;
+            let out_f16 = matmul.forward(&lhs_f16)?;
+            assert_eq!(out_f16.dtype(), DType::F16);
+            assert_eq!(out_f16.shape().dims(), &[m, n]);
+            let out_f32 = matmul.forward(&lhs_f32)?;
+            let out_f16_f32 = out_f16.to_dtype(DType::F32)?;
+            let mean_abs = (&out_f16_f32 - &out_f32)?
+                .abs()?
+                .mean_all()?
+                .to_scalar::<f32>()?;
+            let scale = out_f32.abs()?.mean_all()?.to_scalar::<f32>()?.max(1e-3);
+            let rel = mean_abs / scale;
+            assert!(
+                rel < 0.01,
+                "dtype {dtype:?} m {m}: relative error {rel} too big"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore]
 fn bench_qmatmul_prefill_cpu() -> Result<()> {

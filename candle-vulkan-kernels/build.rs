@@ -271,6 +271,9 @@ const BLOCK_LOAD_SHADERS: &[&str] = &[
     "gemm_q4_1_coopmat",
     "gemm_q5_0_coopmat",
     "gemm_q8_0_coopmat",
+    "gemm_q4k_coopmat",
+    "gemm_q5k_coopmat",
+    "gemm_q6k_coopmat",
 ];
 
 /// slangc optimization flag for this build, or `None` for the slangc
