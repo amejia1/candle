@@ -12,6 +12,10 @@
 #   - mesa-vulkan-drivers:     Mesa Vulkan ICD drivers (AMD, Intel,
 #                              llvmpipe software; no NVIDIA)
 #   - vulkan-validationlayers: validation layers (incl. the printf layer)
+#   - libegl1, libgl1, libglx0, libxext6: GL/X11 runtime libraries needed
+#                              to load the proprietary NVIDIA Vulkan ICD
+#                              (libGLX_nvidia.so) when the host injects it
+#                              through nvidia-container-toolkit / CDI
 #
 # The Slang shader compiler (slangc) is not preinstalled: candle's
 # `candle-vulkan-kernels` crate builds it from source as part of the cargo
@@ -95,13 +99,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxml2-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Vulkan loader, tools, Mesa ICD drivers (AMD, Intel, software) and
-# validation layers. (libvulkan-dev pulls in the libvulkan1 loader.)
+# 2. Vulkan loader, tools, Mesa ICD drivers (AMD, Intel, software), and
+# validation layers. (libvulkan-dev pulls in the libvulkan1 loader.) The GL/X11
+# runtime libraries are required by the host's NVIDIA Vulkan ICD
+# (libGLX_nvidia.so) when it is injected by nvidia-container-toolkit/CDI; the
+# Mesa ICDs do not need them.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libvulkan-dev \
     vulkan-tools \
     mesa-vulkan-drivers \
     vulkan-validationlayers \
+    libegl1 \
+    libgl1 \
+    libglx0 \
+    libxext6 \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Debugging and profiling tools. (RenderDoc is intentionally omitted:

@@ -8,9 +8,10 @@
 # The candle checkout is mounted at /mnt/workspace. It is located
 # automatically (the parent directory of this script), so the script works
 # from anywhere and for any checkout location; override with CANDLE_DIR. The
-# host's GPU (/dev/dri) is passed through, and the host's Hugging Face cache
-# is mounted so models (and the HF token) do not have to be re-downloaded
-# inside the container.
+# host's GPU is passed through (--device /dev/dri for Mesa GPUs, or
+# --gpus all via CDI when the NVIDIA driver is loaded), and the host's
+# Hugging Face cache is mounted so models (and the HF token) do not have to
+# be re-downloaded inside the container.
 #
 # SYS_PTRACE and PERFMON are granted so the debugging and profiling tools in
 # the image (gdb, samply, flamegraph) can inspect the processes they launch.
@@ -78,9 +79,18 @@ if [ -t 0 ] && [ -t 1 ]; then
     TTY_FLAG="-it"
 fi
 
+# GPU passthrough: with the NVIDIA driver loaded, the host's /dev/dri nodes
+# do not cover the proprietary driver; use the container runtime's GPU
+# support instead (Podman via CDI, Docker via the nvidia runtime). On a
+# Mesa host pass the DRM devices directly.
+GPU_ARGS="--device /dev/dri"
+if [ -e /dev/nvidiactl ] && [ -e /dev/nvidia0 ]; then
+    GPU_ARGS="--gpus all"
+fi
+
 # shellcheck disable=SC2086
 docker run ${TTY_FLAG} --rm \
-    --device /dev/dri \
+    ${GPU_ARGS} \
     --cap-add=SYS_PTRACE \
     --cap-add=PERFMON \
     --volume "${CANDLE_DIR}:/mnt/workspace" \

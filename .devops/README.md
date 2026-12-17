@@ -34,8 +34,9 @@ Build and run dependencies:
 | `build-essential`, `cmake`, `pkg-config`, `git`, `curl`, `wget`, `ca-certificates`, `libncurses-dev`, `libxml2-dev` | Core build tools. The `-dev` packages pull in the runtime libraries (`libncurses-dev` → `libtinfo6`, `libxml2-dev` → `libxml2-16` on 26.04), so the image does not depend on the exact versioned runtime package names. `build-essential`, `cmake`, and `git` are also what the `shader-slang-dev` build dependency needs to compile the Slang shader compiler from source during the cargo build. |
 | `libvulkan-dev` | Vulkan loader (installs `libvulkan1`) and development headers. |
 | `vulkan-tools` | `vulkaninfo` and friends. |
-| `mesa-vulkan-drivers` | Mesa Vulkan ICD drivers: AMD (radv), Intel (ANV/HASVK), and the llvmpipe software driver. NVIDIA GPUs are not covered by these drivers. |
+| `mesa-vulkan-drivers` | Mesa Vulkan ICD drivers: AMD (radv), Intel (ANV/HASVK), and the llvmpipe software driver. NVIDIA GPUs are not covered by these drivers; on an NVIDIA host the proprietary ICD is injected by nvidia-container-toolkit / CDI. |
 | `vulkan-validationlayers` | Validation layers, including the printf layer used by the `test_vulkan_shader_printf` test. |
+| `libegl1`, `libgl1`, `libglx0`, `libxext6` | GL/X11 runtime libraries required to load the NVIDIA proprietary Vulkan ICD (`libGLX_nvidia.so`) injected from the host; the Mesa ICDs do not need them. |
 | Rust (rustup, pinned by the `RUST_VERSION` ARG, currently `1.99.1`) | Installed under `/usr/local/cargo` / `/usr/local/rustup`. Pinned to the host development machine's toolchain (instead of the floating current stable) so the container's lint behavior matches the host's: newer toolchains add lints that the workspace has not been cleaned up for, which would fail the zero-warnings battery gate. Bump `RUST_VERSION` in the Dockerfile when the host toolchain is updated. |
 
 The Slang shader compiler (`slangc`) is not installed in the image. It is
@@ -99,13 +100,19 @@ CANDLE_VULKAN_TEST_GPU=1 .devops/run-vulkan-dev.sh -- \
     cargo test --features vulkan --workspace --no-fail-fast
 ```
 
-The run script passes the host GPU through (`--device /dev/dri`, which
-assumes a Linux host), mounts the candle checkout (located automatically
-from the script, i.e. the parent of `.devops`; override with `CANDLE_DIR`)
-at `/mnt/workspace`, and mounts the host's Hugging Face cache at
-`/root/.cache/huggingface` so models and the HF token do not have to be
-re-downloaded. It also grants `SYS_PTRACE` and `PERFMON` so the debugger and
-profilers can inspect the processes they launch.
+The run script passes the host GPU through: on a host with an AMD/Intel Mesa
+GPU it passes `--device /dev/dri`, and when the NVIDIA driver is loaded
+(`/dev/nvidiactl` and `/dev/nvidia0` exist) it passes `--gpus all` instead,
+using Podman's CDI support or Docker's nvidia runtime. On an NVIDIA host,
+generate the CDI spec once with
+`sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml` (with the
+nvidia-container-toolkit package installed). The script mounts the candle
+checkout (located automatically from the script, i.e. the parent of
+`.devops`; override with `CANDLE_DIR`) at `/mnt/workspace`, and mounts the
+host's Hugging Face cache at `/root/.cache/huggingface` so models and the HF
+token do not have to be re-downloaded. It also grants `SYS_PTRACE` and
+`PERFMON` so the debugger and profilers can inspect the processes they
+launch.
 
 Host environment variables that are set are forwarded into the container:
 `CANDLE_BACKEND`, `CANDLE_VULKAN_TEST_GPU`, `CANDLE_VULKAN_SLANG_OPT`,
@@ -176,7 +183,7 @@ it from the host, so the suite can also be run without entering the
 container:
 
 ```sh
-CANDLE_VULKAN_TEST_GPU=1 .devops/run-vulkan-dev.sh -- \
+CANDLE_VULKAN_TEST_GPU=0 .devops/run-vulkan-dev.sh -- \
     cargo test --features vulkan --workspace --no-fail-fast
 ```
 
@@ -189,9 +196,12 @@ CANDLE_VULKAN_TEST_GPU=1 .devops/run-vulkan-dev.sh -- \
   `target/`, so a build that already ran on the host (or in the container)
   is reused and the compiler is not rebuilt.
 - The Mesa ICD drivers in the image cover AMD and Intel GPUs (and
-  llvmpipe). A host with an NVIDIA GPU needs a different GPU passthrough
-  configuration (for example the nvidia container runtime) instead of
-  `--device /dev/dri`.
+  llvmpipe). On a host with an NVIDIA GPU the run script uses `--gpus all`
+  (CDI / nvidia-container-toolkit) instead of `--device /dev/dri`; the
+  toolkit injects the host's NVIDIA driver libraries and the NVIDIA Vulkan
+  ICD (`/etc/vulkan/icd.d/nvidia_icd.json`). `MESA_VK_DEVICE_SELECT` (for
+  example `10de:2c31` on an RTX PRO 4500 Blackwell host) puts the NVIDIA
+  card first, ahead of the llvmpipe fallback.
 - `flamegraph` on Linux drives the host `perf` tool, which is
   kernel-version-specific and is not installed in the image. To use it,
   mount or install a `perf` binary matching the host kernel (the granted
