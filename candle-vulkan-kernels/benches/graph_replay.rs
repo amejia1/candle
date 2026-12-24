@@ -5,6 +5,8 @@
 //! with:
 //! `CANDLE_VULKAN_TEST_GPU=0 cargo bench -p candle-vulkan-kernels --bench graph_replay -- --test`
 
+#![allow(clippy::too_many_arguments)]
+
 use std::hint::black_box;
 use std::sync::Arc;
 

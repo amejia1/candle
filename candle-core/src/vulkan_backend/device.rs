@@ -177,7 +177,7 @@ pub struct PipedId {
 
 enum PipedIdInner {
     Batch {
-        batch: SubmittedBatch,
+        batch: Box<SubmittedBatch>,
         id_slot: usize,
     },
     Graph {
@@ -189,7 +189,7 @@ enum PipedIdInner {
 impl PipedId {
     pub fn wait(self) -> Result<u32> {
         match self.inner {
-            PipedIdInner::Batch { batch, id_slot } => self.device.read_id_slot(batch, id_slot),
+            PipedIdInner::Batch { batch, id_slot } => self.device.read_id_slot(*batch, id_slot),
             PipedIdInner::Graph { completion, buffer } => {
                 completion.wait()?;
                 buffer
@@ -1175,7 +1175,10 @@ impl VulkanDevice {
         }
         Ok(PipedId {
             device: self.clone(),
-            inner: PipedIdInner::Batch { batch, id_slot },
+            inner: PipedIdInner::Batch {
+                batch: Box::new(batch),
+                id_slot,
+            },
         })
     }
 
@@ -1349,7 +1352,7 @@ impl VulkanDevice {
             .context
             .limits
             .min_storage_buffer_offset_alignment
-            .max(1) as u64
+            .max(1)
     }
 
     /// Human-readable physical device name reported by the Vulkan driver.

@@ -118,6 +118,9 @@ pub fn capture_alloc_bytes(
 
 /// Runs a deferred kernel encoder immediately against the active capture
 /// recorder. Returns `None` when no graph capture is active.
+// The boxed deferred-closure signature is intentionally complex: callers
+// hand over a closure that records kernels against the active capture.
+#[allow(clippy::type_complexity)]
 pub fn capture_execute_encoder(
     encode: Box<dyn FnOnce(&mut CommandRecorder<'_>) -> Result<(), String> + Send>,
 ) -> Option<Result<(), String>> {
@@ -610,7 +613,7 @@ struct ClassicDescriptorBacking {
 
 enum DescriptorBacking {
     Buffer(DescriptorBufferBacking),
-    Classic(ClassicDescriptorBacking),
+    Classic(Box<ClassicDescriptorBacking>),
 }
 
 struct DescriptorRegionState {
@@ -654,11 +657,11 @@ impl GraphDescriptorRegion {
                 current: 0,
                 offset: 0,
             }),
-            None => DescriptorBacking::Classic(ClassicDescriptorBacking {
+            None => DescriptorBacking::Classic(Box::new(ClassicDescriptorBacking {
                 device: device.clone(),
                 pools: Vec::new(),
                 pools_created: 0,
-            }),
+            })),
         };
         Self {
             allocator,
@@ -961,8 +964,10 @@ impl GraphSlot {
                 let type_info = vk::SemaphoreTypeCreateInfo::default()
                     .semaphore_type(vk::SemaphoreType::TIMELINE)
                     .initial_value(0);
-                let mut info = vk::SemaphoreCreateInfo::default();
-                info.p_next = (&type_info as *const vk::SemaphoreTypeCreateInfo<'_>).cast();
+                let info = vk::SemaphoreCreateInfo {
+                    p_next: (&type_info as *const vk::SemaphoreTypeCreateInfo<'_>).cast(),
+                    ..Default::default()
+                };
                 let semaphore = vk_ok(unsafe { context.device.create_semaphore(&info, None) })?;
                 SlotSync::Timeline {
                     semaphore,

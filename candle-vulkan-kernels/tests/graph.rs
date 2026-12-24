@@ -564,7 +564,6 @@ fn graph_multi_slot_in_flight_and_drop_lifetime() {
     let output_view = outputs.lock().expect("outputs lock")[handle.slot()]
         .clone()
         .expect("captured output");
-    drop(handle);
     drop(graph);
     let values = read_f32(&output_view);
     assert!(
