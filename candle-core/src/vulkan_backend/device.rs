@@ -390,6 +390,27 @@ impl VulkanDevice {
         &self.inner.context.properties
     }
 
+    /// Total device-local memory and a process-local free-memory estimate.
+    ///
+    /// `total` sums the Vulkan device-local memory heaps of this device.
+    /// `free` is `total` minus the memory this process has currently
+    /// allocated through the GPU allocator (including buffers retained in
+    /// the free pools); memory held by other processes on the same device
+    /// is not accounted for.
+    pub fn memory_usage(&self) -> (usize, usize) {
+        let total = self
+            .inner
+            .context
+            .memory_properties
+            .memory_heaps
+            .iter()
+            .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|heap| heap.size)
+            .sum::<u64>() as usize;
+        let allocated = self.inner.allocator.allocated_bytes();
+        (total, total.saturating_sub(allocated))
+    }
+
     pub fn has_extension(&self, name: &str) -> bool {
         self.inner
             .context

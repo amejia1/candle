@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use ash::vk;
@@ -13,6 +14,9 @@ pub struct GpuAllocator {
     device: ash::Device,
     allocator: Mutex<Allocator>,
     buffer_device_address: bool,
+    /// Total bytes of live allocations made through this allocator
+    /// (process-local; see [`GpuAllocator::allocated_bytes`]).
+    allocated_bytes: AtomicUsize,
 }
 
 impl GpuAllocator {
@@ -34,6 +38,7 @@ impl GpuAllocator {
             device: context.device.clone(),
             allocator: Mutex::new(allocator),
             buffer_device_address,
+            allocated_bytes: AtomicUsize::new(0),
         })
     }
 
@@ -45,6 +50,15 @@ impl GpuAllocator {
         self.buffer_device_address
     }
 
+    /// Total bytes of allocations currently live through this allocator.
+    ///
+    /// Process-local accounting: every successful [`GpuAllocator::allocate`]
+    /// adds its size and every successful [`GpuAllocator::free`] subtracts
+    /// it, regardless of which Vulkan memory heap the allocation landed in.
+    pub fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes.load(Ordering::Relaxed)
+    }
+
     pub fn allocate(
         &self,
         desc: &AllocationCreateDesc<'_>,
@@ -53,19 +67,25 @@ impl GpuAllocator {
             .allocator
             .lock()
             .map_err(|e| VulkanKernelError::Runtime(e.to_string()))?;
-        allocator
+        let allocation = allocator
             .allocate(desc)
-            .map_err(|e| VulkanKernelError::Runtime(format!("allocate: {e}")))
+            .map_err(|e| VulkanKernelError::Runtime(format!("allocate: {e}")))?;
+        self.allocated_bytes
+            .fetch_add(allocation.size() as usize, Ordering::Relaxed);
+        Ok(allocation)
     }
 
     pub fn free(&self, allocation: Allocation) -> Result<(), VulkanKernelError> {
+        let size = allocation.size() as usize;
         let mut allocator = self
             .allocator
             .lock()
             .map_err(|e| VulkanKernelError::Runtime(e.to_string()))?;
         allocator
             .free(allocation)
-            .map_err(|e| VulkanKernelError::Runtime(format!("free: {e}")))
+            .map_err(|e| VulkanKernelError::Runtime(format!("free: {e}")))?;
+        self.allocated_bytes.fetch_sub(size, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn report(&self) -> String {

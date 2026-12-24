@@ -4585,3 +4585,30 @@ fn test_vulkan_fused_rms_norm_fallback_f16() {
         }
     }
 }
+
+#[test]
+fn test_vulkan_memory_usage() {
+    (*INIT);
+    let Some(device) = device() else {
+        return;
+    };
+    let vulkan = device.as_vulkan_device().unwrap();
+    let (total, free_before) = vulkan.memory_usage();
+    assert!(total > 0, "device-local total memory should be nonzero");
+    assert!(
+        free_before <= total,
+        "free ({free_before}) should not exceed total ({total})"
+    );
+    assert!(
+        free_before > 0,
+        "free memory should be positive on a fresh device"
+    );
+    // A live 64 MiB allocation must reduce the process-local free estimate.
+    let t = Tensor::ones((16, 1024, 1024), DType::F32, &device).unwrap();
+    let (_, free_after) = vulkan.memory_usage();
+    assert!(
+        free_before - free_after >= 64 * 1024 * 1024,
+        "free memory should drop by at least the allocation size: before {free_before}, after {free_after}"
+    );
+    drop(t);
+}
