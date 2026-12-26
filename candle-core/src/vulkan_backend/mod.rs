@@ -10857,6 +10857,86 @@ impl BackendStorage for VulkanStorage {
                         )
                         .map_err(|e| e.to_string())
                     })?;
+                } else if self.device.coopmat_gemm_available(DType::BF16)
+                    && k % 16 == 0
+                    && n % 16 == 0
+                {
+                    // Small or non-16-multiple m (e.g. single-token decode m=1)
+                    // with aligned k and n: run the native BF16 cooperative-matrix
+                    // GEMM on a zero-padded lhs (m_pad rows of 16) instead of
+                    // widening the weight matrix (rhs) to F32 on every call.
+                    // The padded lhs rows are zero and their output rows are
+                    // never copied back, so no out-of-bounds reads/writes occur
+                    // and the weight matrix is never converted or duplicated.
+                    let m_pad = m.next_multiple_of(16);
+                    let mut lhs_pad =
+                        VulkanStorage::new(&self.device, bsz * m_pad * k, DType::BF16)?;
+                    lhs_pad.zero_fill()?;
+                    for b in 0..bsz {
+                        self.copy2d(
+                            &mut lhs_pad,
+                            m,
+                            k,
+                            k,
+                            k,
+                            lhs_start + b * m * k,
+                            b * m_pad * k,
+                        )?;
+                    }
+                    let lhs_pad_buf: BufferView<half::bf16> = match &lhs_pad.buffer {
+                        VulkanStorageBuffer::BF16(b) => b.clone(),
+                        _ => {
+                            return Err(Error::Vulkan(
+                                "expected bf16 lhs_pad buffer".to_string().into(),
+                            ))
+                        }
+                    };
+                    let out_pad = VulkanStorage::new(&self.device, bsz * m_pad * n, DType::BF16)?;
+                    let out_pad_buf: BufferView<half::bf16> = match &out_pad.buffer {
+                        VulkanStorageBuffer::BF16(b) => b.clone(),
+                        _ => {
+                            return Err(Error::Vulkan(
+                                "expected bf16 out_pad buffer".to_string().into(),
+                            ))
+                        }
+                    };
+                    let params_pad = self.gemm_params(bsz, m_pad, n, k, rhs_transposed);
+                    let (source, name) = if self.device.coopmat_conversions() {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatBf16Conv,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatBf16Conv,
+                        )
+                    } else {
+                        (
+                            candle_vulkan_kernels::Source::GemmCoopMatBf16,
+                            candle_vulkan_kernels::KernelName::GemmCoopMatBf16,
+                        )
+                    };
+                    let tile_cols = self.device.coopmat_tiles_per_workgroup();
+                    let kernels_pad = self.device.kernels();
+                    let rhs_buf_pad = rhs_buf.clone();
+                    self.device.execute(move |cbb| {
+                        candle_vulkan_kernels::call_gemm_slang::<half::bf16>(
+                            cbb,
+                            &kernels_pad,
+                            source,
+                            name,
+                            &lhs_pad_buf,
+                            &rhs_buf_pad,
+                            &out_pad_buf,
+                            &params_pad,
+                            bsz,
+                            m_pad,
+                            n,
+                            tile_cols,
+                        )
+                        .map_err(|e| e.to_string())
+                    })?;
+                    let mut out = out;
+                    for b in 0..bsz {
+                        out_pad.copy2d(&mut out, m, n, n, n, b * m_pad * n, b * m * n)?;
+                    }
+                    return Ok(out);
                 } else {
                     // No native bf16 cooperative-matrix support (or unaligned
                     // strides): widen to f32, run the f32 GEMM (f32

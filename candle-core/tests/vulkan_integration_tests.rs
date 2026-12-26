@@ -1799,6 +1799,89 @@ fn test_vulkan_matmul_bf16() {
     tracing::debug!("Vulkan device {gpu_id} matmul bf16 OK");
 }
 
+/// BF16 matmul with small / non-16-multiple m (single-token decode m=1, m=3,
+/// m=19, m=16) and 16-aligned k/n: exercises the padded-lhs cooperative-matrix
+/// path (on coopmat-capable devices) vs the CPU backend, for both contiguous
+/// and transposed rhs and batched (3D) inputs.
+#[test]
+fn test_vulkan_matmul_bf16_small_m() {
+    (*INIT);
+    let gpu_id = *GPU_ID;
+    let Some(dev) = candle_core::Device::new_vulkan(gpu_id).ok() else {
+        eprintln!("skipping: no Vulkan device available");
+        return;
+    };
+    let cpu = candle_core::Device::Cpu;
+    let (k, n) = (32usize, 48usize);
+    for m in [1usize, 3, 16, 19] {
+        let a_vals: Vec<half::bf16> = (0..m * k)
+            .map(|i| half::bf16::from_f32(((i * 17 % 97) as f32 - 48.0) * 0.05))
+            .collect();
+        let b_vals: Vec<half::bf16> = (0..k * n)
+            .map(|i| half::bf16::from_f32(((i * 31 % 89) as f32 - 44.0) * 0.04))
+            .collect();
+        let ac = candle_core::Tensor::from_vec(a_vals.clone(), (m, k), &cpu).unwrap();
+        let ag = candle_core::Tensor::from_vec(a_vals, (m, k), &dev).unwrap();
+
+        // 2D standard rhs (k, n)
+        let bc = candle_core::Tensor::from_vec(b_vals.clone(), (k, n), &cpu).unwrap();
+        let bg = candle_core::Tensor::from_vec(b_vals.clone(), (k, n), &dev).unwrap();
+        let exp = ac.matmul(&bc).unwrap();
+        let got = ag.matmul(&bg).unwrap().to_vec2::<half::bf16>().unwrap();
+
+        // 2D transposed rhs (n, k).t() (k, n)
+        let bt_c = candle_core::Tensor::from_vec(b_vals.clone(), (n, k), &cpu)
+            .unwrap()
+            .t()
+            .unwrap();
+        let bt_g = candle_core::Tensor::from_vec(b_vals, (n, k), &dev)
+            .unwrap()
+            .t()
+            .unwrap();
+        let exp_t = ac.matmul(&bt_c).unwrap();
+        let got_t = ag.matmul(&bt_g).unwrap().to_vec2::<half::bf16>().unwrap();
+
+        for (label, exp, got) in [("std", exp, got), ("T", exp_t, got_t)] {
+            for (x, y) in got
+                .into_iter()
+                .flatten()
+                .zip(exp.to_vec2::<half::bf16>().unwrap().into_iter().flatten())
+            {
+                assert!(
+                    (x.to_f32() - y.to_f32()).abs() < 0.02 * (1.0 + y.to_f32().abs()),
+                    "matmul bf16 small m={m} {label}: gpu {x:?} cpu {y:?}"
+                );
+            }
+        }
+    }
+
+    // 3D batched case (bsz=2, m=3)
+    let (b, m) = (2usize, 3usize);
+    let a3: Vec<half::bf16> = (0..b * m * k)
+        .map(|i| half::bf16::from_f32(((i * 7 % 53) as f32 - 26.0) * 0.05))
+        .collect();
+    let b3: Vec<half::bf16> = (0..b * k * n)
+        .map(|i| half::bf16::from_f32(((i * 11 % 41) as f32 - 20.0) * 0.04))
+        .collect();
+    let a3c = candle_core::Tensor::from_vec(a3.clone(), (b, m, k), &cpu).unwrap();
+    let a3g = candle_core::Tensor::from_vec(a3, (b, m, k), &dev).unwrap();
+    let b3c = candle_core::Tensor::from_vec(b3.clone(), (b, k, n), &cpu).unwrap();
+    let b3g = candle_core::Tensor::from_vec(b3, (b, k, n), &dev).unwrap();
+    let e3 = a3c.matmul(&b3c).unwrap().to_vec3::<half::bf16>().unwrap();
+    let g3 = a3g.matmul(&b3g).unwrap().to_vec3::<half::bf16>().unwrap();
+    for (er, gr) in e3.iter().zip(g3.iter()) {
+        for (erow, grow) in er.iter().zip(gr.iter()) {
+            for (x, y) in grow.iter().zip(erow.iter()) {
+                assert!(
+                    (x.to_f32() - y.to_f32()).abs() < 0.02 * (1.0 + y.to_f32().abs()),
+                    "matmul bf16 3d m=3: gpu {x:?} cpu {y:?}"
+                );
+            }
+        }
+    }
+    tracing::debug!("Vulkan device {gpu_id} matmul bf16 small m OK");
+}
+
 /// Matmul with m, k and n multiples of 16, the shapes the
 ///
 /// cooperative-matrix GEMM kernels are gated on (the cooperative-
